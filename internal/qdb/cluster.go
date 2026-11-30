@@ -510,8 +510,8 @@ func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(model.B
 	}
 	// 3. hand the batch to the sink
 	defer rec.Release()
-	// The receiver cuts the batch to its own batch size, as query.Stream
-	// does through model.Rebatch.
+	// query.Stream cuts the batch to the caller's batch size through
+	// model.Rebatch, so Query hands it over whole.
 	return sink(func(yield func(arrow.RecordBatch, error) bool) {
 		yield(rec, nil)
 	})
