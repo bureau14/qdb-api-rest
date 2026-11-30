@@ -65,8 +65,8 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 	//    row count and the values of each batch.
 	// 3. It checks that the batches hold the rows in order and are full,
 	//    except a short last one.
-	// 4. A source whose batches hold no rows gives one batch of no rows
-	//    with the source schema.
+	// 4. It checks the empty result: a source whose batches hold no rows
+	//    gives one batch of no rows with the source schema.
 	// 5. After the sequence ends, the checked allocator holds no bytes,
 	//    which covers the copies too, because Rebatch allocates them from
 	//    the same allocator.
@@ -110,7 +110,8 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 			t.Fatalf("sizes %v, n %d: the receiver took %d batches of %d", sizes, n, len(counts), take)
 		}
 		// A receiver that stopped early took only full batches. The one
-		// batch of an empty result has no rows, and step 4 checks it.
+		// batch of an empty result has no rows, and the empty-result check
+		// below covers it.
 		for i, c := range counts {
 			last := i == len(counts)-1 && !stopped
 			if (!last && c != int64(n)) || (last && total > 0 && (c < 1 || c > int64(n))) {
