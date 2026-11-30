@@ -37,9 +37,10 @@ type Batches = iter.Seq2[arrow.RecordBatch, error]
 const (
 	// BatchSize is the rows per record batch of a result when the client
 	// names no batch size, and the smallest batch size a client may name.
-	// The value is DuckDB's default vector size, the batch a #sql result
-	// arrives in, and a table read holds one fetch of this many rows,
-	// which keeps the server's memory low.
+	// DuckDB hands a #sql result over in vectors of 2048 rows by default.
+	// A table read holds one fetch of this many rows at a time, which keeps
+	// the server's memory low. A smaller size is refused, because a size
+	// of 1 would answer one JSON element per row.
 	BatchSize = 2048
 
 	// MaxBatchSize is the largest batch size a client may name. The value
@@ -79,8 +80,9 @@ func ConcatBatches(mem memory.Allocator, schema *arrow.Schema, recs []arrow.Reco
 		return recs[0], nil
 	}
 	cols := make([]arrow.Array, 0, schema.NumFields())
-	// The batch retains its columns, so this release leaves it the last
-	// reference, and on an error it frees the columns already joined.
+	// The new batch retains its columns, so releasing them here leaves the
+	// batch as their only owner. On an error, the release frees the columns
+	// joined so far.
 	defer func() {
 		for _, c := range cols {
 			c.Release()
@@ -126,8 +128,9 @@ func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
 	//    schema, because every receiver expects a batch and the Arrow
 	//    encoder reads the schema from the first batch.
 
-	// A batch size below 1 would never fill a batch, and every caller
-	// passes a checked size.
+	// A batch size of 0 would yield empty batches without end, and a
+	// negative one would slice backwards. Every caller passes a checked
+	// size.
 	if n < 1 {
 		panic(fmt.Sprintf("model: batch size %d is below 1", n))
 	}
@@ -190,8 +193,8 @@ func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
 		}
 
 		// 3. answer the schema of an empty result
-		// A result of a whole number of batches has nothing pending here,
-		// and its batches have already gone out.
+		// When the rows divide into whole batches, nothing is pending here
+		// and every batch has already gone out.
 		if yielded {
 			return
 		}
