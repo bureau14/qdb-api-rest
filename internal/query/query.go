@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 
 	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
@@ -87,7 +86,7 @@ func CountRows(b model.Batches, n *int64) model.Batches {
 	}
 }
 
-// Stream runs call and hands sink the result cut into batches of
+// Stream runs call and hands sink the result in batches of at most
 // batchSize rows. It then writes one info line with the engine, duration,
 // rows pulled, outcome and attrs, and records the duration in the query
 // histogram under the context's plane and u. It returns call's error
@@ -101,7 +100,7 @@ func Stream(ctx context.Context, e observe.Engine, u qdb.User, batchSize int, ca
 	// The rows are counted after the cut, so the query line of a receiver
 	// that stops early counts only the rows of the batches it pulled.
 	wrapped := func(b model.Batches) error {
-		sinkErr = sink(CountRows(model.Rebatch(b, batchSize, memory.DefaultAllocator), &rows))
+		sinkErr = sink(CountRows(model.Rebatch(b, batchSize), &rows))
 		return sinkErr
 	}
 
@@ -139,7 +138,7 @@ func Stream(ctx context.Context, e observe.Engine, u qdb.User, batchSize int, ca
 }
 
 // Run runs q as u on the engine split picks and streams the result into
-// sink as batches of batchSize rows, the last one shorter. Every error but
+// sink as batches of at most batchSize rows. Every error but
 // the sink's arrives before the sink runs, so a caller can pick a status
 // before writing. Each run logs its statement at debug and one query
 // line.

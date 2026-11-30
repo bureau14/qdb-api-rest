@@ -37,11 +37,11 @@ type Batches = iter.Seq2[arrow.RecordBatch, error]
 const (
 	// BatchSize is the rows per record batch of a result when the client
 	// names no batch size, and the smallest batch size a client may name.
-	// It equals DuckDB's default vector size, so a #sql result whose
-	// vectors are full passes through Rebatch without a copy. At this size
-	// a table read fetches few rows at a time, which keeps the server's
-	// memory low. A smaller size is refused, because a size of 1 would
-	// answer one JSON element per row.
+	// It equals DuckDB's default vector size, the largest batch a #sql
+	// result has whatever the client names. At this size a table read
+	// fetches few rows at a time, which keeps the server's memory low. A
+	// smaller size is refused, because a size of 1 would answer one JSON
+	// element per row.
 	BatchSize = 2048
 
 	// MaxBatchSize is the largest batch size a client may name. The value
@@ -109,98 +109,36 @@ func ConcatBatches(mem memory.Allocator, schema *arrow.Schema, recs []arrow.Reco
 	return array.NewRecordBatch(schema, cols, rows), nil
 }
 
-// Rebatch returns the rows of src as batches of n rows, in order, and
-// only the last batch has fewer. The batches that join rows of several
-// source batches are copied into buffers from mem. An error of src, or of
-// a copy, is the last element. It panics when n is below 1.
-func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
-	// Rebatch lays the rows of the source batches end to end and cuts them
-	// every n rows, whatever the sizes of the source batches. It keeps the
-	// pending rows as zero-copy slices of the source batches, so a source
-	// batch stays alive only while a pending slice still needs it.
-	//
-	// 1. For each source batch, it slices off as many rows as the pending
-	//    batch still lacks, until the source batch is used up. A full
-	//    pending batch is joined and yielded at once, so only a tail shorter
-	//    than n waits for the next source batch.
-	// 2. After the last source batch, it yields what is pending as the
-	//    short last batch.
-	// 3. A source whose batches hold no rows yields one empty batch of its
-	//    schema, because every receiver expects a batch and the Arrow
-	//    encoder reads the schema from the first batch.
-
-	// A batch size of 0 would yield empty batches without end, and a
-	// negative one would slice backwards. Every caller passes a checked
-	// size.
+// Rebatch returns the batches of src, in order, with none above n rows. A
+// batch of at most n rows passes through as it is, and a larger one is cut
+// into zero-copy slices of n rows, the last one shorter. No row is copied.
+// It panics when n is below 1.
+func Rebatch(src Batches, n int) Batches {
+	// A batch size of 0 would cut empty slices without end, and a negative
+	// one would slice backwards. Every caller passes a checked size.
 	if n < 1 {
 		panic(fmt.Sprintf("model: batch size %d is below 1", n))
 	}
 	return func(yield func(arrow.RecordBatch, error) bool) {
-		var (
-			pending []arrow.RecordBatch
-			rows    int64
-			yielded bool
-			schema  *arrow.Schema
-		)
-		// A source error leaves pending slices, and they are released here.
-		defer func() {
-			for _, p := range pending {
-				p.Release()
-			}
-		}()
-		// flush joins the pending rows into one batch, yields it, and
-		// reports whether the receiver wants more.
-		flush := func() bool {
-			out, err := ConcatBatches(mem, pending[0].Schema(), pending)
-			for _, p := range pending {
-				p.Release()
-			}
-			pending, rows, yielded = pending[:0], 0, true
-			if err != nil {
-				yield(nil, err)
-				return false
-			}
-			more := yield(out, nil)
-			out.Release()
-			return more
-		}
-
-		// 1. slice the source batches
 		for rec, err := range src {
-			// The pending rows are dropped, because the error ends the
-			// sequence.
-			if err != nil {
-				yield(nil, err)
-				return
+			// An error and a batch that fits pass through, and a batch of no
+			// rows keeps the schema in front of every receiver.
+			if err != nil || rec.NumRows() <= int64(n) {
+				if !yield(rec, err) {
+					return
+				}
+				continue
 			}
-			schema = rec.Schema()
-			for off := int64(0); off < rec.NumRows(); {
-				// The rows this source batch still has, capped at what the
-				// pending batch lacks.
-				k := min(int64(n)-rows, rec.NumRows()-off)
-				pending = append(pending, rec.NewSlice(off, off+k))
-				rows, off = rows+k, off+k
-				if rows == int64(n) && !flush() {
+			for off := int64(0); off < rec.NumRows(); off += int64(n) {
+				// The slice is lent like the source batch, so it is released
+				// after yield returns.
+				s := rec.NewSlice(off, min(off+int64(n), rec.NumRows()))
+				more := yield(s, nil)
+				s.Release()
+				if !more {
 					return
 				}
 			}
 		}
-
-		// 2. yield the short last batch
-		if rows > 0 {
-			flush()
-			return
-		}
-
-		// 3. answer the schema of an empty result
-		// When the rows divide into whole batches, nothing is pending here
-		// and every batch has already gone out.
-		if yielded {
-			return
-		}
-		// src is never empty, so its last batch gave the schema.
-		e := EmptyBatch(schema)
-		yield(e, nil)
-		e.Release()
 	}
 }
