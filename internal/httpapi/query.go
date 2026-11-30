@@ -136,9 +136,9 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 }
 
 // handleQuery runs the body through query.Run as the bearer's user and
-// streams the result in the negotiated format, in batches of the
-// request's batch size. A #sql body runs on DuckDB, and any other body runs
-// on the native engine. The status is decided before the first byte.
+// streams the result in the negotiated format, in batches of at most the
+// request's batch size. A #sql body runs on DuckDB, and any other body
+// runs on the native engine. The status is decided before the first byte.
 func handleQuery(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx := r.Context()
