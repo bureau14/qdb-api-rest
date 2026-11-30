@@ -293,6 +293,9 @@ decisions are in `docs/adr/`.
   evident from the assertion.
 - Data-shaped behaviour gets property tests (`pgregory.net/rapid`).
   Wire-shaped behaviour gets the e2e harness (`tests/e2e/`).
+- The batch shape of a result is the handler's and the encoder's
+  behaviour, and `TestBatchSize` tests it in process (owner,
+  2026-11-30).
 - The metrics have no Go tests, because such a test adds bloat and
   little value (owner, 2026-11-02). The round trip's scrape asserts each
   series by name, and the stress's budget step reads the budget gauge.

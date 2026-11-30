@@ -72,7 +72,7 @@ short doc comment and a few inline comments, and many need none at all.
    mentions an earlier version, a plan, a review, a unit of work or the
    conversation that shaped it.
 6. Delete a comment that an experienced developer in the language would not
-   miss. Comments stay well under half of a function body's lines.
+   miss.
 7. Only state what is known. When the owner is in the session, an unknown
    reason, or a function you cannot place under the rules above, is a
    question to the owner through the question tool, asked before the commit
