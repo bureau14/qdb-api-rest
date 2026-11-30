@@ -6,8 +6,10 @@
 package httpapi
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -187,6 +189,21 @@ func TestErrorRows(t *testing.T) {
 			"file system operations are disabled by configuration")
 		addSandboxRow("query: sandbox extension load", "LOAD "+extensionPath,
 			"Loading external extensions is disabled through configuration")
+
+		const attachDenied = "Attaching Quasar databases is disabled through configuration"
+		addSandboxRow("query: sandbox attach with bootstrap secret",
+			"ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied)
+		host, port, err := net.SplitHostPort(strings.TrimPrefix(f.Spec.URI, "qdb://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := "sandbox_" + strings.ToLower(rand.Text())
+		// The engine may accept the temporary secret. The policy must still
+		// refuse the second catalog, which points to the local fixture.
+		addSandboxRow("query: sandbox attach with client secret",
+			"CREATE TEMPORARY SECRET "+secret+" (TYPE quasar, HOST "+quoteSQL(host)+", PORT "+quoteSQL(port)+"); "+
+				"ATTACH "+quoteSQL("secret="+secret)+" AS sandbox_client (TYPE quasar)",
+			attachDenied, "Creating Quasar secrets is disabled through configuration")
 
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
