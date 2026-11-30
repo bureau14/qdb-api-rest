@@ -177,6 +177,10 @@ func TestErrorRows(t *testing.T) {
 		}
 		addSandboxRow("query: sandbox file read", "SELECT * FROM read_text("+quoteSQL(readPath)+")",
 			"file system operations are disabled by configuration")
+		addSandboxRow("query: sandbox file write", "COPY (SELECT 1) TO "+quoteSQL(filepath.Join(sandboxDir, "sandbox-write.csv")),
+			"file system operations are disabled by configuration")
+		addSandboxRow("query: sandbox file attach", "ATTACH "+quoteSQL(filepath.Join(sandboxDir, "sandbox-attach.duckdb"))+" AS sandbox_file",
+			"file system operations are disabled by configuration")
 
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
