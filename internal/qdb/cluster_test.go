@@ -1,8 +1,7 @@
 // This file holds the integration tests of Cluster against the live qdbd
 // fixture (internal/qdbtest). They cover the breaker, the per-user cap,
 // retry-once, a rejected query's session and breaker, user-pool eviction,
-// the probe as the REST API's own user, and the table list. TestSlices
-// covers the slicing of a query result and dials nothing. Every test that
+// the probe as the REST API's own user, and the table list. Every test that
 // dials the fixture runs once per cluster, as the user the fixture names
 // there, except TestAuthenticate, which checks each cluster's own verdict.
 // The tests against an unreachable URI dial no fixture cluster. qdb-api-go
