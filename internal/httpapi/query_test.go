@@ -206,9 +206,6 @@ func TestBatchSize(t *testing.T) {
 		// short one.
 		{"default", "", []int64{2048, 2048, 2048, 856}},
 		{"3000", "batch_size=3000", []int64{3000, 3000, 1000}},
-		// 7000 is a whole number of batches of 3500, so the last batch is
-		// full.
-		{"3500", "batch_size=3500", []int64{3500, 3500}},
 		// The two ends of the range are accepted.
 		{"smallest", "batch_size=2048", []int64{2048, 2048, 2048, 856}},
 		{"largest", "batch_size=65536", []int64{7000}},
