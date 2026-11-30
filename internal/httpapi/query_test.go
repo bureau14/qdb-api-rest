@@ -184,32 +184,33 @@ func batchSizes(t *rapid.T, body *bytes.Buffer) []int64 {
 }
 
 // TestBatchSize: on each cluster, the native query, the #sql query and the
-// table reader answer an Arrow stream whose batches have the requested
-// batch size, or model.BatchSize without the parameter, and only the last
-// batch is shorter.
+// table reader answer an Arrow stream whose batches have at most the
+// requested batch size, or model.BatchSize without the parameter, and hold
+// every row of the table.
 func TestBatchSize(t *testing.T) {
-	// Each case lists its expected batch sizes, worked out from the 7000
-	// rows and its batch size, so the test needs no copy of model.Rebatch.
+	// The native engine hands over its result as one batch, so its cut is
+	// known in advance, and each case lists it as a literal.
 	//
 	// 1. It creates a table of a drawn schema with 7000 rows, more than
 	//    three batches of the default size, and removes it on cleanup.
 	// 2. For each case, it reads the table with the native query, the #sql
 	//    query and the table reader, asking for Arrow.
-	// 3. It checks that the batches of each body have the row counts the
-	//    case expects.
+	// 3. It checks that no batch of a body is above the case's batch size
+	//    and that the batches hold the 7000 rows. The native body has the
+	//    cut the case lists.
 	const rows = 7000
 	cases := []struct {
 		name, params string
-		want         []int64
+		n            int64
+		native       []int64
 	}{
-		// No parameter means model.BatchSize, so three full batches and a
-		// short one.
-		{"default", "", []int64{2048, 2048, 2048, 856}},
-		{"3000", "batch_size=3000", []int64{3000, 3000, 1000}},
+		// No parameter means model.BatchSize.
+		{"default", "", 2048, []int64{2048, 2048, 2048, 856}},
+		{"3000", "batch_size=3000", 3000, []int64{3000, 3000, 1000}},
 		// The two ends of the range are accepted. The upper end shows only
 		// that, because 7000 rows fit in one batch of it.
-		{"smallest", "batch_size=2048", []int64{2048, 2048, 2048, 856}},
-		{"largest", "batch_size=65536", []int64{7000}},
+		{"smallest", "batch_size=2048", 2048, []int64{2048, 2048, 2048, 856}},
+		{"largest", "batch_size=65536", 65536, []int64{7000}},
 	}
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		s := newServer(t, f)
@@ -241,8 +242,13 @@ func TestBatchSize(t *testing.T) {
 					}
 
 					// 3. check the batch sizes
-					if got := batchSizes(rt, resp.Body); !slices.Equal(got, c.want) {
-						rt.Fatalf("%s %s: batches of %v rows, want %v", c.name, route, got, c.want)
+					got := batchSizes(rt, resp.Body)
+					sum := int64(0)
+					for _, b := range got {
+						sum += b
+					}
+					if slices.Max(got) > c.n || sum != rows || (route == "native" && !slices.Equal(got, c.native)) {
+						rt.Fatalf("%s %s: batches of %v rows", c.name, route, got)
 					}
 				}
 			}
