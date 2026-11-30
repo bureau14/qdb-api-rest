@@ -43,7 +43,8 @@ func withHeader(headers map[string]string, name, value string) map[string]string
 	return out
 }
 
-// sandboxReadPath creates a file that the handler's process can read.
+// sandboxReadPath returns the path to a file with verified contents.
+// It fails the test if the handler's process cannot write or read the file.
 func sandboxReadPath(t *testing.T, dir string) string {
 	t.Helper()
 	path := filepath.Join(dir, "sandbox-read.txt")
@@ -63,11 +64,12 @@ func sandboxReadPath(t *testing.T, dir string) string {
 // clusters. The DuckDB sandbox rows also check the policy denial in the
 // problem detail.
 func TestErrorRows(t *testing.T) {
-	// The test exercises the v2 handler through the same HTTP checks on
-	// both clusters.
+	// The test exercises the v2 handler on both clusters. The secure
+	// fixture adds the rows for anonymous clients.
 	//
 	//  1. Some reader and ingest requests need real tables to reach the error they exercise.
-	//  2. A sandbox row requires a DuckDB denial reason because unrelated failures can also return 400.
+	//  2. The test prepares the requests and expected responses for the cluster.
+	//     A sandbox row requires a DuckDB denial reason because unrelated failures can also return 400.
 	//  3. One runner checks the HTTP problem shape for both groups of requests.
 
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
@@ -197,6 +199,7 @@ func TestErrorRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Each invocation gives the temporary secret its own name.
 		secret := "sandbox_" + strings.ToLower(rand.Text())
 		const fileDenied = "file system operations are disabled by configuration"
 		const attachDenied = "Attaching Quasar databases is disabled through configuration"
@@ -204,7 +207,7 @@ func TestErrorRows(t *testing.T) {
 			{"query: sandbox file read", "SELECT * FROM read_text(" + readPath + ")", fileDenied},
 			{"query: sandbox file write", "COPY (SELECT 1) TO " + writePath, fileDenied},
 			{"query: sandbox file attach", "ATTACH " + attachPath + " AS sandbox_file", fileDenied},
-			// INSTALL uses DuckDB's extension directory even for a local source.
+			// DuckDB checks filesystem access when it installs a local extension.
 			{"query: sandbox extension install", "INSTALL " + extensionPath, fileDenied},
 			{"query: sandbox extension load", "LOAD " + extensionPath, "Loading external extensions is disabled through configuration"},
 			// qdb_rest belongs to the instance and names the secret used for the initial attach.
