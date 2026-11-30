@@ -161,47 +161,47 @@ func secretOf(c Credentials) string {
 	return b.String()
 }
 
-// Open opens an instance under the two configuration blocks and attaches
-// the cluster as qdb with the credentials. A failed attach is ErrAttach
-// with qdb-duck's message, and leaves no instance open. A setting the C
-// API refuses fails the attach the same way.
+// Open returns an instance with the cluster attached as qdb and the
+// client query policy enforced. A setup error closes the connector and
+// returns no instance. Only a failed cluster attach wraps ErrAttach.
 func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Credentials) (*Instance, error) {
-	// The instance is in memory, so it holds only the attach and what one
-	// user's queries create. A failure after the open closes what the
-	// open made:
+	// The caller receives the instance only after setup succeeds.
 	//
-	//  1. open the connector, where DuckDB judges the configuration;
-	//  2. on one connection, set the globals, create the secret and
-	//     attach through it;
-	//  3. on a failed attach, close the connector and answer ErrAttach.
+	//  1. DuckDB opens the connector with the operator's configuration.
+	//  2. Setup attaches the cluster and locks the instance for client queries.
+	//  3. A setup failure closes the connector to discard the instance.
 
 	// 1. open the connector
 	connector, err := duckdb.NewConnector(dsn(duck), nil)
 	if err != nil {
 		return nil, err
 	}
-	// 2. set the globals, create the secret and attach. Every later
-	//    connection sees the attach, so this connection closes when it is
-	//    done.
+	// 2. attach the cluster and lock the instance
 	if err := attach(ctx, connector, settingsOf(duck.Quasar, cluster), c); err != nil {
-		// 3. close what the open made
+		// 3. close the connector
 		return nil, errors.Join(err, connector.Close())
 	}
 	return &Instance{connector: connector}, nil
 }
 
-// attach sets the globals, creates the secret and attaches the cluster
-// as qdb through it, on one connection of the connector. A failed attach
-// is ErrAttach with qdb-duck's message.
+// attach prepares the qdb catalog and locks the instance for client queries.
+// Only a failed cluster attach wraps ErrAttach.
 func attach(ctx context.Context, connector *duckdb.Connector, settings []string, c Credentials) error {
+	// The setup connection attaches the catalog and sets the instance policy
+	// for every connection that follows.
+	//
+	//  1. Setup configures qdb-duck and creates the user's temporary secret.
+	//  2. The cluster attach uses the secret while external access is available.
+	//  3. Setup disables external operations under ADR-0017. It locks the
+	//     configuration last because the lock prevents those settings from changing.
+
+	// 1. configure qdb-duck and create the secret
 	conn, err := connector.Connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
 	exec := conn.(driver.ExecerContext)
-	// Only the ATTACH wraps ErrAttach, because only it dials. A refused
-	// SET or secret is a configuration error and returns unchanged.
 	for _, stmt := range settings {
 		if _, err := exec.ExecContext(ctx, stmt, nil); err != nil {
 			return err
@@ -210,10 +210,19 @@ func attach(ctx context.Context, connector *duckdb.Connector, settings []string,
 	if _, err := exec.ExecContext(ctx, secretOf(c), nil); err != nil {
 		return err
 	}
+	// 2. attach the cluster
 	if _, err := exec.ExecContext(ctx, "ATTACH 'secret="+secretName+"' AS qdb (TYPE quasar)", nil); err != nil {
 		return fmt.Errorf("%w: %w", ErrAttach, err)
 	}
-	return nil
+	// 3. disable external operations and lock the configuration
+	_, err = exec.ExecContext(ctx, `
+SET enable_external_access = false;
+SET autoinstall_known_extensions = false;
+SET autoload_known_extensions = false;
+SET allow_community_extensions = false;
+SET lock_configuration = true;
+`, nil)
+	return err
 }
 
 // lent turns the reader's batches into a sequence, each batch lent until

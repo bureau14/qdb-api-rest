@@ -62,10 +62,16 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    user pool is evicted. Anonymous is one user. A request opens one
    DuckDB connection on the instance and closes it when the response
    ends. No query runs under a shared service credential.
-6. **Governance is the `duckdb` config block.** Memory limit, worker
-   threads and spill directory with its size cap per instance, and a
-   cap on live instances. Defaults are conservative. The key names and
-   values are the handler's.
+6. **The server governs DuckDB before serving client queries.** The
+   `duckdb` config block sets the memory limit, worker threads, spill
+   directory and its size cap per instance, and the cap on live instances.
+   After attaching the configured cluster, the server disables external
+   access and extension autoload, autoinstall and community extensions.
+   It locks the configuration to enforce the operator's resource limits.
+   DuckDB can use the configured spill directory for its own scratch files.
+   Client SQL cannot access that directory. REST and Flight use the same
+   policy through the per-user instance. If setup fails, the server closes
+   the instance before returning an error.
 7. **qdb-duck's handle pool and the session budget.**
    - qdb-duck's handle pool is sized and tuned by the `duckdb.quasar`
      block and the cluster block's network knobs, set as qdb-duck's
