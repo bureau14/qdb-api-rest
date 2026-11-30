@@ -20,7 +20,6 @@ Scope: the neutral table representation. Package-wide Go rules:
   name, and `MaxBatchSize` is the largest.
 - Every result is a `Batches`, a sequence of lent record batches that is
   never empty. Its doc comment holds the lending rules.
-- `Rebatch` cuts any `Batches` into batches of n rows, and only the last
-  has fewer. `ConcatBatches` joins batches of one schema, and `Rebatch`
-  and the test fixtures use it. They live here because they are pure Arrow and several
-  packages share them.
+- `Rebatch` cuts the batches of any `Batches` that are above n rows into
+  zero-copy slices. It lives here because it is pure Arrow and
+  `internal/query` calls it on results of `internal/qdb`.
