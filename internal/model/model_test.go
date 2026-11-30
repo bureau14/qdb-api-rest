@@ -49,11 +49,11 @@ func lentSource(mem memory.Allocator, sizes []int, err error) Batches {
 	}
 }
 
-// TestRebatch checks that Rebatch returns every source row once, in
-// order, in batches of n rows except a shorter last one, for any sizes of
-// the source batches, and that it releases every buffer it retained or
-// copied.
-func TestRebatch(t *testing.T) {
+// TestRebatchCutsRowsInOrder checks that Rebatch returns every source row
+// once, in order, in batches of n rows except a shorter last one, for any
+// sizes of the source batches, and that it releases every buffer it
+// retained or copied.
+func TestRebatchCutsRowsInOrder(t *testing.T) {
 	// The rows are numbered across the sources, so the values read back
 	// show both the order and that no row is lost or doubled.
 	//
@@ -101,6 +101,9 @@ func TestRebatch(t *testing.T) {
 		// The receiver stopped early when it took fewer batches than the
 		// rows fill, and an empty result is one batch.
 		stopped := take > 0 && take < max(1, (total+n-1)/n)
+		if stopped && len(counts) != take {
+			t.Fatalf("sizes %v, n %d: the receiver took %d batches of %d", sizes, n, len(counts), take)
+		}
 		for i, c := range counts {
 			last := i == len(counts)-1 && !stopped
 			if (!last && c != int64(n)) || (last && total > 0 && (c < 1 || c > int64(n))) {
@@ -126,9 +129,10 @@ func TestRebatch(t *testing.T) {
 	})
 }
 
-// TestRebatchError checks that an error of the source ends the sequence
-// as its last element, after the full batches before it.
-func TestRebatchError(t *testing.T) {
+// TestRebatchSourceErrorEndsSequence checks that an error of the source
+// ends the sequence as its last element, after the full batches before
+// it.
+func TestRebatchSourceErrorEndsSequence(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	boom := errors.New("boom")
 	var counts []int64
