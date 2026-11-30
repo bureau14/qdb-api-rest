@@ -45,7 +45,7 @@ const (
 	BatchSize = 2048
 
 	// MaxBatchSize is the largest batch size a client may name. The value
-	// was not measured.
+	// is an arbitrary pick, not a measurement.
 	MaxBatchSize = 65536
 )
 
