@@ -180,7 +180,7 @@ func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Cre
 	if err != nil {
 		return nil, err
 	}
-	// 2. attach the cluster and lock the instance
+	// 2. leave the catalog and policy in place
 	if err := attach(ctx, connector, settingsOf(duck.Quasar, cluster), c); err != nil {
 		// 3. close the connector
 		return nil, errors.Join(err, connector.Close())
@@ -189,13 +189,13 @@ func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Cre
 }
 
 // attach prepares the qdb catalog and locks the instance for client queries.
-// Only a failed cluster attach wraps ErrAttach.
+// attach wraps a failed cluster attach in ErrAttach.
 func attach(ctx context.Context, connector *duckdb.Connector, settings []string, c Credentials) error {
 	// The setup connection attaches the catalog and sets the instance policy
 	// for every connection that follows.
 	//
 	//  1. Setup makes the settings and the user's temporary secret available to qdb-duck for the attach.
-	//  2. The cluster attach uses the secret while external access is available.
+	//  2. The cluster dial requires external access, which the next step disables.
 	//  3. Setup restricts filesystem access, external catalogs and extensions
 	//     under ADR-0017. The lock comes last because it prevents the policy
 	//     settings from changing.
@@ -216,6 +216,8 @@ func attach(ctx context.Context, connector *duckdb.Connector, settings []string,
 		return err
 	}
 	// 2. attach the cluster
+	// This statement dials the cluster. The caller uses ErrAttach to
+	// classify credential failures on secure clusters.
 	if _, err := exec.ExecContext(ctx, "ATTACH 'secret="+secretName+"' AS qdb (TYPE quasar)", nil); err != nil {
 		return fmt.Errorf("%w: %w", ErrAttach, err)
 	}
