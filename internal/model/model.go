@@ -37,10 +37,11 @@ type Batches = iter.Seq2[arrow.RecordBatch, error]
 const (
 	// BatchSize is the rows per record batch of a result when the client
 	// names no batch size, and the smallest batch size a client may name.
-	// DuckDB hands a #sql result over in vectors of 2048 rows by default.
-	// A table read holds one fetch of this many rows at a time, which keeps
-	// the server's memory low. A smaller size is refused, because a size
-	// of 1 would answer one JSON element per row.
+	// It equals DuckDB's default vector size, so a #sql result whose
+	// vectors are full passes through Rebatch without a copy. At this size
+	// a table read fetches few rows at a time, which keeps the server's
+	// memory low. A smaller size is refused, because a size of 1 would
+	// answer one JSON element per row.
 	BatchSize = 2048
 
 	// MaxBatchSize is the largest batch size a client may name. The value
@@ -120,8 +121,8 @@ func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
 	//
 	// 1. For each source batch, it slices off as many rows as the pending
 	//    batch still lacks, until the source batch is used up. A full
-	//    pending batch is joined and yielded at once, so the slices of one
-	//    source batch never wait for the next one.
+	//    pending batch is joined and yielded at once, so only a tail shorter
+	//    than n waits for the next source batch.
 	// 2. After the last source batch, it yields what is pending as the
 	//    short last batch.
 	// 3. A source whose batches hold no rows yields one empty batch of its
