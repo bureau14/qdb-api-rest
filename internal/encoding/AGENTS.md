@@ -91,10 +91,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
 
 - The Arrow encoder transmits the batch's schema as it is, field
   metadata included, and interprets no column type. The wire is the IPC
-  streaming format in the record batches the producer hands it, which
-  `model.Rebatch` cuts to the request's batch size, without in-format
-  buffer compression (HTTP
-  `Accept-Encoding` compression is independent of it). A batch of no
+  streaming format without in-format buffer compression (HTTP
+  `Accept-Encoding` compression is independent of it).
+  `model.Rebatch` cuts the record batches to the request's batch size
+  before they reach the encoder. A batch of no
   rows is not written, so a result of no rows is the schema and the
   marker alone, which is a complete stream. A stream of batches opens on
   the first batch's schema.
