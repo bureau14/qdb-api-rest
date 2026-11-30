@@ -63,12 +63,21 @@ func sandboxReadPath(t *testing.T, dir string) string {
 // clusters. The DuckDB sandbox rows also check the policy denial in the
 // problem detail.
 func TestErrorRows(t *testing.T) {
+	// Both clusters use the same HTTP checks for ordinary requests and the
+	// sandbox denial cases.
+	//
+	//  1. The fixture creates tables for requests that need data.
+	//  2. Each sandbox request carries the denial it expects from DuckDB.
+	//  3. The runner submits independent requests and checks each problem body.
+
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		// 1. create the fixture tables
 		s := newServer(t, f)
 		a := table.Table{Name: "qdbtest_errors_a", Columns: []table.Column{{Name: "c0", Type: qdbapi.TsColumnInt64}}}
 		b := table.Table{Name: "qdbtest_errors_b", Columns: []table.Column{{Name: "c0", Type: qdbapi.TsColumnDouble}}}
 		table.CreateAs(t, s.c, s.user, a)
 		table.CreateAs(t, s.c, s.user, b)
+		// 2. prepare requests and their expected responses
 		bearer := map[string]string{"Authorization": "Bearer " + s.token}
 		jsonBody := map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": "application/json"}
 		csvBody := map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": encoding.CSVContentType}
@@ -180,11 +189,15 @@ func TestErrorRows(t *testing.T) {
 		readPath := quoteSQLLiteral(sandboxReadPath(t, sandboxDir))
 		writePath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox-write.csv"))
 		attachPath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox-attach.duckdb"))
+		// The extension path keeps the operation local. A file-not-found error
+		// fails the denial check, so the fixture needs no extension binary.
 		extensionPath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox_fixture.duckdb_extension"))
+		// Each fixture URI names one local qdbd node.
 		host, port, err := net.SplitHostPort(strings.TrimPrefix(f.Spec.URI, "qdb://"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A fresh name prevents a secret collision from masking a policy denial.
 		secret := "sandbox_" + strings.ToLower(rand.Text())
 		const fileDenied = "file system operations are disabled by configuration"
 		const attachDenied = "Attaching Quasar databases is disabled through configuration"
@@ -195,9 +208,10 @@ func TestErrorRows(t *testing.T) {
 			// INSTALL uses DuckDB's extension directory even for a local source.
 			{"query: sandbox extension install", "INSTALL " + extensionPath, fileDenied},
 			{"query: sandbox extension load", "LOAD " + extensionPath, "Loading external extensions is disabled through configuration"},
+			// olap.Open creates qdb_rest for the initial cluster attach.
 			{"query: sandbox attach with bootstrap secret", "ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied},
-			// The engine may accept the temporary secret. The policy must still
-			// refuse the second catalog, which points to the local fixture.
+			// A policy refusal at secret creation stops the batch. If the engine
+			// accepts the secret, it must refuse the second catalog.
 			{
 				"query: sandbox attach with client secret",
 				"CREATE TEMPORARY SECRET " + secret + " (TYPE quasar, HOST " + quoteSQLLiteral(host) + ", PORT " + quoteSQLLiteral(port) + "); " +
@@ -243,7 +257,8 @@ func TestErrorRows(t *testing.T) {
 				rows[name] = row
 			}
 		}
-		checkRow := func(name string, tc errorRow, reason *regexp.Regexp) {
+		// 3. run each request and check its problem body
+		checkRow := func(name string, tc errorRow, policyDenial *regexp.Regexp) {
 			resp := s.send(tc.method, tc.path, tc.body, tc.headers)
 			if resp.Code != tc.status {
 				t.Errorf("%s: status %d, want %d: %s", name, resp.Code, tc.status, resp.Body.String())
@@ -255,8 +270,8 @@ func TestErrorRows(t *testing.T) {
 			if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil || p.Status != tc.status || p.Title != http.StatusText(tc.status) {
 				t.Errorf("%s: problem body %s (%v)", name, resp.Body.String(), err)
 			}
-			if reason != nil && !reason.MatchString(p.Detail) {
-				t.Errorf("%s: problem detail %q, want pattern %q", name, p.Detail, reason)
+			if policyDenial != nil && !policyDenial.MatchString(p.Detail) {
+				t.Errorf("%s: problem detail %q, want pattern %q", name, p.Detail, policyDenial)
 			}
 		}
 		for name, tc := range rows {
