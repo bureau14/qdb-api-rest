@@ -36,9 +36,7 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 	// 2. It checks the ctx and writes each batch whole, so a client that
 	//    left is noticed at the batch boundary. The batch keeps the size its
 	//    producer gave it, which query.Stream sets for every result the
-	//    server sends. A batch of no rows is not written, because
-	//    the schema message already carries everything it would, so a
-	//    result of no rows is the schema and the marker alone.
+	//    server sends.
 	// 3. It ends the stream.
 	var ipcw *ipc.Writer
 	for rec, err := range batches {
@@ -53,6 +51,8 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// The schema message already carries everything a batch of no rows
+		// would, so a result of no rows is the schema and the marker alone.
 		if rec.NumRows() == 0 {
 			continue
 		}
@@ -60,7 +60,7 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 			return err
 		}
 	}
-	// 3. close the writer
+	// 3. end the stream
 	// A sequence of no batch cannot occur, because the Encoder contract has
 	// every producer yield at least one. If one did, the writer is opened on
 	// a schema with no fields, so the close still writes a stream.
