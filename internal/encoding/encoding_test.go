@@ -12,6 +12,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 )
 
@@ -30,7 +31,7 @@ type failer interface {
 func run(t failer, c *qdb.Cluster, u qdb.User, q string) arrow.RecordBatch {
 	t.Helper()
 	var out arrow.RecordBatch
-	err := c.Query(context.Background(), u, q, func(seq qdb.Batches) error {
+	err := c.Query(context.Background(), u, q, func(seq model.Batches) error {
 		for rec, err := range seq {
 			if err != nil {
 				return err

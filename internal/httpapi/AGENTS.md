@@ -103,12 +103,15 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   sink as the reader does. A statement without a result set is one
   empty batch with no columns, which encodes as an empty result. The
   JSON body of every result route is the array of results (ADR-0010).
+- `?batch_size=` sets the most rows per batch on the query endpoint and the
+  table reader, and `parseBatchSize` reads it for both. A bad value is
+  400 before the body is read or the cluster is called.
 - The table reader is `GET /api/v2/tables/{name}/rows`. `?columns=a,b`
   answers those fields in that order, with `$table` and `$timestamp`
   only when named. Without `?columns` it answers every column, the two
   first. `?start=&end=` are RFC 3339, both or neither, and the range is
   `[start, end)`, with the pair judged by the binding. `Accept` is
-  negotiated as the query's. The read goes through `query.Logged`,
+  negotiated as the query's. The read goes through `query.Stream`,
   which writes the query line with engine `bulk reader`, the table and
   the range. The read runs inside the sink. The status
   is decided before the sink runs: 404 on `qdb.IsTableNotFound`, and 400
@@ -244,7 +247,11 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   and the bulk reader, which qdb-duck's scan reads through, only after
   the server's async flush. The oracle is
   the encoder run directly over `Cluster.Read`, `Cluster.Query` or
-  `Cluster.Duck`, byte for byte, and `table.Check` on the direct read
+  `Cluster.Duck`, byte for byte. The bytes match because a round-trip
+  table has fewer rows than the default batch size, so a result is one
+  batch on both sides. `TestBatchSize` reads the batch shape of each
+  route over a table larger than the batch size. `table.Check` runs on
+  the direct read
   against the rows generated. The DuckDB step's Arrow body is compared
   decoded, because DuckDB leaves the value bytes under a null slot
   undefined. Step 6 reads every table over Flight too, native and `#sql`,

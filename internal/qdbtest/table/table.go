@@ -27,6 +27,7 @@ import (
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 )
 
@@ -401,48 +402,60 @@ func WithTable(t T, tbl Table) arrow.RecordBatch {
 	return out
 }
 
-// Body joins the tables into the batch an ingest body carries, which is
-// every table's WithTable batch concatenated. The tables must share a
-// column list. The fixture releases the batch on the test's cleanup, and an
-// encoder run over it writes a body of that format.
+// Concat returns one batch with the rows of the batches in order, under
+// the schema they share, so a test compares a result however the server
+// cut it. No batches give an empty batch of the schema, and one batch
+// comes back retained. The caller releases the result, and a failed join
+// fails the test.
+func Concat(t T, schema *arrow.Schema, recs []arrow.RecordBatch) arrow.RecordBatch {
+	t.Helper()
+	// array.Concatenate needs at least one array, and a receiver still
+	// needs the schema.
+	if len(recs) == 0 {
+		return model.EmptyBatch(schema)
+	}
+	if len(recs) == 1 {
+		recs[0].Retain()
+		return recs[0]
+	}
+	cols := make([]arrow.Array, schema.NumFields())
+	// array.Concatenate joins arrays, so each column is joined across the
+	// batches on its own.
+	for i := range cols {
+		parts := make([]arrow.Array, len(recs))
+		for j, r := range recs {
+			parts[j] = r.Column(i)
+		}
+		var err error
+		if cols[i], err = array.Concatenate(parts, memory.DefaultAllocator); err != nil {
+			t.Fatalf("concatenate column %s: %v", schema.Field(i).Name, err)
+		}
+		// The new batch retains its columns, so it is their only owner once
+		// this release runs.
+		defer cols[i].Release()
+	}
+	rows := int64(0)
+	for _, r := range recs {
+		rows += r.NumRows()
+	}
+	return array.NewRecordBatch(schema, cols, rows)
+}
+
+// Body returns the rows of the tables as one batch, with $table on each
+// row, in the shape an ingest body carries. A test runs a format's encoder
+// over it once to get a body of that format, with no header to strip and
+// no lines to join. Body takes at least one table, and the tables must
+// share a column list. The fixture releases the batch on the test's
+// cleanup.
 func Body(t T, tables ...Table) arrow.RecordBatch {
 	t.Helper()
-	// The tables become one batch so that a body of any format is one run
-	// of its encoder, with no header to strip and no lines to join:
-	//
-	//  1. build each table's WithTable batch. The batches share a schema
-	//     because one body is one column list;
-	//  2. concatenate the batches column by column;
-	//  3. assemble the result under the first batch's schema and release
-	//     it on cleanup.
-
-	// 1. one batch per table
 	parts := make([]arrow.RecordBatch, len(tables))
 	for i, tbl := range tables {
 		parts[i] = WithTable(t, tbl)
 	}
-
-	// 2. concatenate column by column
-	schema := parts[0].Schema()
-	cols := make([]arrow.Array, schema.NumFields())
-	rows := int64(0)
-	for i := range cols {
-		chunks := make([]arrow.Array, len(parts))
-		for j, p := range parts {
-			chunks[j] = p.Column(i)
-		}
-		var err error
-		if cols[i], err = array.Concatenate(chunks, memory.DefaultAllocator); err != nil {
-			t.Fatalf("concatenate %s: %v", schema.Field(i).Name, err)
-		}
-		defer cols[i].Release()
-	}
-	for _, p := range parts {
-		rows += p.NumRows()
-	}
-
-	// 3. the result, under the first batch's schema
-	out := array.NewRecordBatch(schema, cols, rows)
+	// The batches share the first one's schema, because one body is one
+	// column list.
+	out := Concat(t, parts[0].Schema(), parts)
 	t.Cleanup(out.Release)
 	return out
 }

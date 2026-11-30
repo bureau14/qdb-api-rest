@@ -6,6 +6,9 @@
 package model
 
 import (
+	"fmt"
+	"iter"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -25,12 +28,26 @@ type TableBatch struct {
 // as is.
 type SchemaOf func(table string) (*arrow.Schema, error)
 
-// BatchRows is the row count of every record batch the binary splits a
-// result into, so every consumer reads batches of one size. It sizes the
-// slices Cluster.Query hands out and the bulk reader's fetch, and a
-// decoder checks the ctx once per BatchRows rows. The value was not
-// measured.
-const BatchRows = 65536
+// Batches is a result as the receiver sees it: a sequence of record
+// batches, each lent until yield returns and released by the sequence,
+// so the receiver releases none. An error element carries a nil batch
+// and is the last. The sequence is never empty.
+type Batches = iter.Seq2[arrow.RecordBatch, error]
+
+const (
+	// BatchSize is the rows per record batch of a result when the client
+	// names no batch size, and the smallest batch size a client may name.
+	// It equals DuckDB's default vector size, the largest batch a #sql
+	// result has whatever the client names. At this size a table read
+	// fetches few rows at a time, which keeps the server's memory low. A
+	// smaller size is refused, because a size of 1 would answer one JSON
+	// element per row.
+	BatchSize = 2048
+
+	// MaxBatchSize is the largest batch size a client may name. The value
+	// is an arbitrary pick, not a measurement.
+	MaxBatchSize = 65536
+)
 
 // EmptyBatch returns a batch with the given schema and no rows. A reader
 // that would yield no batch yields this one instead, so every receiver
@@ -46,4 +63,38 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 		c.Release()
 	}
 	return rec
+}
+
+// Rebatch returns the batches of src, in order, with none above n rows. A
+// batch of at most n rows passes through as it is, and a larger one is cut
+// into zero-copy slices of n rows, the last one shorter. No row is copied.
+// It panics when n is below 1.
+func Rebatch(src Batches, n int) Batches {
+	// A batch size of 0 would cut empty slices without end, and a negative
+	// one would slice backwards. Every caller passes a checked size.
+	if n < 1 {
+		panic(fmt.Sprintf("model: batch size %d is below 1", n))
+	}
+	return func(yield func(arrow.RecordBatch, error) bool) {
+		for rec, err := range src {
+			// An error and a batch that fits pass through, and a batch of no
+			// rows keeps the schema in front of every receiver.
+			if err != nil || rec.NumRows() <= int64(n) {
+				if !yield(rec, err) {
+					return
+				}
+				continue
+			}
+			for off := int64(0); off < rec.NumRows(); off += int64(n) {
+				// The slice is lent like the source batch, so it is released
+				// after yield returns.
+				s := rec.NewSlice(off, min(off+int64(n), rec.NumRows()))
+				more := yield(s, nil)
+				s.Release()
+				if !more {
+					return
+				}
+			}
+		}
+	}
 }

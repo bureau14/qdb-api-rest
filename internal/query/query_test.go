@@ -13,6 +13,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/bureau14/qdb-api-rest/internal/config"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
@@ -97,7 +98,7 @@ func TestSplit(t *testing.T) {
 }
 
 // drain is a sink that pulls every batch.
-func drain(b qdb.Batches) error {
+func drain(b model.Batches) error {
 	for _, err := range b {
 		if err != nil {
 			return err
@@ -175,7 +176,7 @@ func TestQueryLines(t *testing.T) {
 		var log bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		ctx := qdb.WithCluster(observe.WithLogger(context.Background(), logger), f.Cluster)
-		// Logged records into the metrics under the context's plane.
+		// Stream records into the metrics under the context's plane.
 		ctx = observe.WithPlane(observe.WithMetrics(ctx, observe.NewMetrics(config.Default().Observability.Metrics, false)), observe.PlaneHTTP)
 
 		rapid.Check(t, func(rt *rapid.T) {
@@ -184,7 +185,7 @@ func TestQueryLines(t *testing.T) {
 
 			// 1. a native query reads the whole table
 			c := capture(rt, &log, func() {
-				if err := Run(ctx, f.User, tbl.Select(), drain); err != nil {
+				if err := Run(ctx, f.User, tbl.Select(), model.BatchSize, drain); err != nil {
 					rt.Fatalf("native: %v", err)
 				}
 			})
@@ -193,7 +194,7 @@ func TestQueryLines(t *testing.T) {
 
 			// 2. a #sql query, logged without the prefix
 			c = capture(rt, &log, func() {
-				if err := Run(ctx, f.User, "#sql "+tbl.SelectSQL(), drain); err != nil {
+				if err := Run(ctx, f.User, "#sql "+tbl.SelectSQL(), model.BatchSize, drain); err != nil {
 					rt.Fatalf("duckdb: %v", err)
 				}
 			})
@@ -203,7 +204,7 @@ func TestQueryLines(t *testing.T) {
 			// 3. a table read: its attrs and no statement line
 			start, end := tbl.Range()
 			c = capture(rt, &log, func() {
-				err := Logged(ctx, observe.EngineBulkReader, f.User, func(sink func(qdb.Batches) error) error {
+				err := Stream(ctx, observe.EngineBulkReader, f.User, model.BatchSize, func(sink func(model.Batches) error) error {
 					return f.Cluster.Read(ctx, f.User, tbl.Name, qdb.ReadOptions{Start: start, End: end}, sink)
 				}, drain,
 					slog.String(observe.KeyTable, tbl.Name),
@@ -220,7 +221,7 @@ func TestQueryLines(t *testing.T) {
 
 			// 4. an unknown table
 			c = capture(rt, &log, func() {
-				if err := Run(ctx, f.User, "SELECT * FROM "+tbl.Name+"_missing", drain); err == nil {
+				if err := Run(ctx, f.User, "SELECT * FROM "+tbl.Name+"_missing", model.BatchSize, drain); err == nil {
 					rt.Fatalf("a query of an unknown table succeeded")
 				}
 			})
@@ -232,7 +233,7 @@ func TestQueryLines(t *testing.T) {
 			// 5. a sink that fails after one batch counts that batch alone
 			var pulled int
 			c = capture(rt, &log, func() {
-				err := Run(ctx, f.User, tbl.Select(), func(b qdb.Batches) error {
+				err := Run(ctx, f.User, tbl.Select(), model.BatchSize, func(b model.Batches) error {
 					for rec, err := range b {
 						if err != nil {
 							return err
@@ -252,7 +253,7 @@ func TestQueryLines(t *testing.T) {
 			left, leave := context.WithCancel(ctx)
 			defer leave()
 			c = capture(rt, &log, func() {
-				err := Run(left, f.User, tbl.Select(), func(qdb.Batches) error {
+				err := Run(left, f.User, tbl.Select(), model.BatchSize, func(model.Batches) error {
 					leave()
 					return left.Err()
 				})
