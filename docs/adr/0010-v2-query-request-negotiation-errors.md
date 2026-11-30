@@ -122,20 +122,25 @@ so a change after release is a protocol change.
 
 ## Alternatives rejected
 
-| Alternative                                               | Why not                                                                                                                      |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| A JSON envelope or `?query=` for the query                | the query is the resource's whole input, and a format or a database belongs in a header or config                            |
-| `?format=`, or 406 on no match                            | one mechanism, the brief's table, and an unmatched `Accept` still gets the default                                           |
-| A house error envelope                                    | RFC 9457 has a registered media type and a fixed vocabulary a client parses without knowing us                               |
-| 500 for every cluster error, or 200 + error               | a run of 5xx ejects a healthy gateway, and a problem under 200 is parsed as a result                                         |
-| An `ErrorType` to status table now                        | no client asks for it yet, and one row when one does                                                                         |
-| Not checking `Content-Type`, no body cap                  | one comparison turns a JSON body into a clear 415, and one line bounds what a request can read                               |
-| A writer that flushes per encoder write                   | the encoder's and `net/http`'s buffers already stream, and a flush only adds chunk frames                                    |
-| Deferring the `typ` check to M3                           | one line, and a refresh token is never a data-plane credential                                                               |
-| 403 for a refused credential                              | the cluster never accepted the identity                                                                                      |
-| A JSON object for a native query and the array for `#sql` | one route would answer two JSON shapes by its query text, and the dispatcher would need two result paths (owner, 2026-10-19) |
-| One JSON object merging every batch                       | a columnar object finishes column one before column two starts, so it cannot stream                                          |
-| 400 for a refused credential                              | it blames the request, and the token is what failed                                                                          |
+| Alternative                                                    | Why not                                                                                                                      |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| A JSON envelope or `?query=` for the query                     | the query is the resource's whole input, and a format or a database belongs in a header or config                            |
+| `?format=`, or 406 on no match                                 | one mechanism, the brief's table, and an unmatched `Accept` still gets the default                                           |
+| A house error envelope                                         | RFC 9457 has a registered media type and a fixed vocabulary a client parses without knowing us                               |
+| 500 for every cluster error, or 200 + error                    | a run of 5xx ejects a healthy gateway, and a problem under 200 is parsed as a result                                         |
+| An `ErrorType` to status table now                             | no client asks for it yet, and one row when one does                                                                         |
+| Not checking `Content-Type`, no body cap                       | one comparison turns a JSON body into a clear 415, and one line bounds what a request can read                               |
+| A writer that flushes per encoder write                        | the encoder's and `net/http`'s buffers already stream, and a flush only adds chunk frames                                    |
+| Deferring the `typ` check to M3                                | one line, and a refresh token is never a data-plane credential                                                               |
+| 403 for a refused credential                                   | the cluster never accepted the identity                                                                                      |
+| A JSON object for a native query and the array for `#sql`      | one route would answer two JSON shapes by its query text, and the dispatcher would need two result paths (owner, 2026-10-19) |
+| One JSON object merging every batch                            | a columnar object finishes column one before column two starts, so it cannot stream                                          |
+| 400 for a refused credential                                   | it blames the request, and the token is what failed                                                                          |
+| Leaving DuckDB vectors as they come under a `batch_size` bound | a `#sql` result could then never have batches larger than one vector (owner, 2026-11-30)                                     |
+| No lower end for `batch_size`                                  | a size of 1 makes one JSON element per row (owner, 2026-11-30)                                                               |
+| A default `batch_size` of 65536                                | the default of 2048 keeps the server's memory low (owner, 2026-11-30)                                                        |
+| Skipping the rebatch when no `batch_size` is given             | it would be a second result path beside the one every result takes (owner, 2026-11-30)                                       |
+| `batch_rows`, or a request header, for the batch size          | the owner picked the query parameter `batch_size` (owner, 2026-11-30)                                                        |
 
                                      |
 
