@@ -54,13 +54,15 @@ short doc comment and a few inline comments, and many need none at all.
 1. The doc comment above a function is the contract for callers, in one to
    three sentences: what it does, what it returns and how it fails. It holds
    no implementation detail.
-2. A reason sits inline at the line it explains, and it appears once. An
-   inline comment is one line, two at most. Every line that would make a
+2. A reason about one line sits at that line as a note, and it appears
+   once. A note is one to three lines. Every line that would make a
    colleague stop and ask "why?" gets one, in any function, tests included.
 3. A function whose steps must run in an order the code does not make
-   obvious starts its body with an overview that lists the steps, one
-   numbered line each. The overview carries no reasons. The reasons sit at
-   the steps, and each step comment starts with the step's number.
+   obvious starts its body with a walkthrough: a sentence on the approach,
+   then one numbered item per step. An item says what its step achieves
+   and, where the code does not show it, why the step exists or comes at
+   its place. Each step starts with a one-line comment that repeats the
+   item's number and a few of its words.
 4. Constants say where they came from, and impossible branches say why they
    are impossible. A construct that looks wrong says which alternative was
    rejected, but only where a reader of that line would propose the
