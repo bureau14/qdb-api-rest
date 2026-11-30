@@ -161,16 +161,17 @@ func secretOf(c Credentials) string {
 	return b.String()
 }
 
-// Open returns an instance with the cluster attached as qdb and with
-// external access and configuration changes restricted. A failure after
-// the connector opens closes it and returns no instance. Only a failed
-// cluster attach wraps ErrAttach.
+// Open returns an instance attached to the configured cluster as qdb.
+// Client queries run under the filesystem, catalog, extension and
+// configuration restrictions in ADR-0017. On failure, Open closes any
+// connector it opened and returns no instance, with ErrAttach reserved
+// for a failed cluster attach.
 func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Credentials) (*Instance, error) {
 	// Each user gets an in-memory database with its own QuasarDB catalog.
 	//
 	//  1. The connector applies the local engine settings before any attach.
 	//  2. The setup connection leaves the catalog and policy in place for later connections.
-	//  3. A failure discards the database even if the cluster attach succeeded.
+	//  3. If setup fails after attach, closing the connector also releases the catalog's sessions.
 
 	// 1. open the connector
 	// The initializer would run on every connection. The setup below runs
