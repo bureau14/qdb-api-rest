@@ -86,8 +86,8 @@ func credentialsOf(t *testing.T, f cluster.Fixture) olap.Credentials {
 func TestInstancePolicy(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		in := open(t, f, credentialsOf(t, f))
-		// INSTALL and LOAD can fail on external access alone. Reading the
-		// settings independently checks every part of the instance policy.
+		// INSTALL and LOAD can fail on external access alone. Check each
+		// policy setting directly.
 		settings := []struct {
 			name string
 			want bool
