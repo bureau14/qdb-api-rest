@@ -45,8 +45,8 @@ decisions are in `docs/adr/`.
   `Cluster.Query` hands the batch to a sink as a sequence of one
   (`model.Batches`). `Cluster.Read` and `Cluster.Duck` hand out the same
   type, so every result in the binary is read one way. `query.Stream`
-  cuts each result into batches of the caller's batch size through
-  `model.Rebatch`. The session of `Cluster.Query` is back in its pool
+  cuts any batch above the caller's batch size through `model.Rebatch`,
+  without a copy. The session of `Cluster.Query` is back in its pool
   before the sink runs,
   and the batch outlives the session. The sink borrows the batch, and
   `Query` releases it after the sink returns, so a sink that never
@@ -58,9 +58,9 @@ decisions are in `docs/adr/`.
   columnar result paths are not called.
 - A table read is a sequence of such batches (`model.Batches`), one per
   fetch of the bulk reader, at most `ReadOptions.BatchSize` rows each,
-  handed to a sink while the session is held. The bulk reader promises
-  no more than that bound, so `query.Stream` cuts the batches through
-  `model.Rebatch`, which makes every batch but the last full.
+  handed to a sink while the session is held. The read fetches the
+  request's batch size, so `model.Rebatch` in `query.Stream` passes its
+  batches through.
   `Cluster.Read` leases one session of the caller's pool for as long as
   the sink runs, and it is not retried. The sink borrows each batch
   until yield returns, and the sequence releases it then, so a value
