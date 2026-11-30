@@ -28,18 +28,18 @@ func (Arrow) ContentType() string { return ArrowContentType }
 // schema and carries every batch as one record batch, so the producer's
 // batch size is the wire's.
 func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[arrow.RecordBatch, error]) error {
-	// The writer opens on the first batch's schema, and the stream ends
-	// with a marker.
+	// An IPC stream is one schema message, the record batches and an
+	// end-of-stream marker.
 	//
-	// 1. It opens the writer when the first batch arrives, because an IPC
-	//    stream carries one schema and only the first batch shows it.
+	// 1. It opens the writer when the first batch arrives, because only
+	//    the first batch shows the schema.
 	// 2. It checks the ctx and writes each batch whole, so a client that
 	//    left is noticed at the batch boundary. The batch keeps the size its
 	//    producer gave it, which query.Stream sets for every result the
 	//    server sends. A batch of no rows is not written, because
 	//    the schema message already carries everything it would, so a
 	//    result of no rows is the schema and the marker alone.
-	// 3. It closes the writer, which writes the end-of-stream marker.
+	// 3. It ends the stream.
 	var ipcw *ipc.Writer
 	for rec, err := range batches {
 		if err != nil {
