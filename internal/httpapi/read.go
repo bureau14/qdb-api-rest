@@ -116,8 +116,9 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	var streamErr error
 	var rows int64
 	u := caller(r)
-	// The bulk reader promises at most the batch size per fetch, so the
-	// fetch size alone does not promise batches of the batch size.
+	// The bulk reader fetches o.BatchSize rows at a time, so a read holds
+	// one fetch and most batches are a slice of one fetch. It promises at
+	// most that many rows per fetch, so query.Stream still cuts the batches.
 	err = query.Stream(ctx, observe.EngineBulkReader, u, o.BatchSize, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
 	}, func(batches model.Batches) error {
