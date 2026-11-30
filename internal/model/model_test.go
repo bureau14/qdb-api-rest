@@ -109,8 +109,8 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 		if stopped && len(counts) != take {
 			t.Fatalf("sizes %v, n %d: the receiver took %d batches of %d", sizes, n, len(counts), take)
 		}
-		// The one batch of an empty result has no rows, and step 4 checks
-		// it.
+		// A receiver that stopped early took only full batches. The one
+		// batch of an empty result has no rows, and step 4 checks it.
 		for i, c := range counts {
 			last := i == len(counts)-1 && !stopped
 			if (!last && c != int64(n)) || (last && total > 0 && (c < 1 || c > int64(n))) {
