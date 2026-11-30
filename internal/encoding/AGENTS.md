@@ -67,8 +67,9 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   is `ErrInvalidRows`.
 - Every encoder checks the ctx once per batch. A batch the server sends
   is at most `model.MaxBatchSize` rows, because `query.Stream` rebatches
-  every result before it reaches an encoder. A per-row stride inside the row loops was rejected
-  as a second expression of the batch size. The decoders check it once
+  every result before it reaches an encoder. A ctx check every
+  `model.MaxBatchSize` rows inside the row loops was rejected, because
+  it would never fire before the next batch. The decoders check it once
   per `model.MaxBatchSize` rows of the body they read, because a body
   arrives in no batches.
 - The query and the table reader answer the binding's five types:
