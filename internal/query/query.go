@@ -92,7 +92,8 @@ func CountRows(b model.Batches, n *int64) model.Batches {
 // rows pulled, outcome and attrs, and records the duration in the query
 // histogram under the context's plane and u. It returns call's error
 // unchanged. The outcome is ok on success, abandoned when the ctx ended,
-// cut when the sink failed, and error otherwise.
+// cut when the sink failed, and error otherwise. A batchSize below 1
+// panics in model.Rebatch, so the caller passes a checked size.
 func Stream(ctx context.Context, e observe.Engine, u qdb.User, batchSize int, call func(func(model.Batches) error) error, sink func(model.Batches) error, attrs ...slog.Attr) error {
 	// The sink's error is kept apart from call's to tell cut from error.
 	var rows int64
