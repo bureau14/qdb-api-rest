@@ -42,8 +42,7 @@ type Decoder interface {
 
 // checkChunk returns the ctx's error once every model.MaxBatchSize rows
 // of a body, so a decoder notices a client that left within one batch of
-// rows. The encoders check the ctx once per batch instead, because a
-// batch they are handed has at most that many rows.
+// rows.
 func checkChunk(ctx context.Context, row int64) error {
 	if row%model.MaxBatchSize == 0 {
 		return ctx.Err()
