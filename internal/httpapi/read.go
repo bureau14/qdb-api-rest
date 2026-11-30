@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,10 +30,29 @@ func parseTime(params url.Values, key string) (time.Time, error) {
 	return t, nil
 }
 
+// parseBatchSize reads the batch_size parameter, the rows per batch of a
+// result. An absent parameter means model.BatchSize. A value that is not
+// a whole number from model.BatchSize to model.MaxBatchSize is an error
+// that names the value.
+func parseBatchSize(params url.Values) (int, error) {
+	// Only an absent parameter means the default, so an empty value is an
+	// error.
+	if !params.Has("batch_size") {
+		return model.BatchSize, nil
+	}
+	s := params.Get("batch_size")
+	n, err := strconv.Atoi(s)
+	if err != nil || n < model.BatchSize || n > model.MaxBatchSize {
+		return 0, fmt.Errorf("batch_size %q: want a whole number from %d to %d", s, model.BatchSize, model.MaxBatchSize)
+	}
+	return n, nil
+}
+
 // readOptions reads the URL parameters of a table read. It reads start
-// and end as times and columns as a comma-separated list. An absent
-// columns parameter means every column. The cluster call decides
-// whether start and end form a range.
+// and end as times, columns as a comma-separated list and the batch size.
+// An absent columns parameter means every column. A bad time or a bad
+// batch size is an error that names the parameter. The cluster call
+// decides whether start and end form a range.
 func readOptions(params url.Values) (qdb.ReadOptions, error) {
 	var o qdb.ReadOptions
 	var err error
@@ -44,6 +64,9 @@ func readOptions(params url.Values) (qdb.ReadOptions, error) {
 	}
 	if cols := params.Get("columns"); cols != "" {
 		o.Columns = strings.Split(cols, ",")
+	}
+	if o.BatchSize, err = parseBatchSize(params); err != nil {
+		return o, err
 	}
 	return o, nil
 }
@@ -62,23 +85,23 @@ func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 }
 
 // handleReadTable streams the table the path names, batch by batch, in
-// the negotiated format, as the bearer's user.
+// the negotiated format and at the request's batch size, as the bearer's
+// user.
 func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx := r.Context()
 	// The read runs inside the cluster call's sink, which holds a session
-	// for as long as the client reads. A stream failure and a call failure
-	// answer differently:
+	// for as long as the client reads.
 	//
-	//  1. read the parameters. A bad time is the caller's 400, answered
-	//     here;
-	//  2. read the table through query.Stream, with the encoder streaming
-	//     inside the sink through counters of bytes and rows that feed the
-	//     metrics;
-	//  3. a stream failure is 500 while no byte has gone out. After the
-	//     first byte the stream is cut and the failure is only logged;
-	//  4. a call failure arrives before the sink runs. An unknown table is
-	//     404, and writeClusterError answers the rest by ADR-0010's table.
+	// 1. It reads the parameters, and a bad time or a bad batch size is
+	//    the caller's 400.
+	// 2. It reads the table through query.Stream, which cuts the batches
+	//    to the batch size, and the encoder streams them inside the sink
+	//    through counters of bytes and rows that feed the metrics.
+	// 3. A stream failure is 500 while no byte has gone out. After the
+	//    first byte the stream is cut and the failure is only logged.
+	// 4. A call failure arrives before the sink runs. An unknown table is
+	//    404, and writeClusterError answers the rest by ADR-0010's table.
 
 	// 1. the parameters
 	o, err := readOptions(r.URL.Query())
@@ -88,20 +111,23 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	}
 	enc := negotiate(r.Header.Get("Accept"))
 	cw := newCountingWriter(ctx, w, enc, start)
-	// 2. the read, logged as a query. The sink keeps its own error and also
-	//    returns it, so the breaker and the pool hear of a fetch that found
-	//    the cluster gone.
+	// 2. the read
 	name := r.PathValue("name")
 	var streamErr error
 	var rows int64
 	u := caller(r)
-	err = query.Stream(ctx, observe.EngineBulkReader, u, model.BatchSize, func(sink func(model.Batches) error) error {
+	// The bulk reader returns short batches at the end of a table and of a
+	// shard, so the fetch size alone does not give batches of the batch
+	// size.
+	err = query.Stream(ctx, observe.EngineBulkReader, u, o.BatchSize, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
 	}, func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
 		// query.Stream keeps its own row count for the query line, so the
 		// sink counts the rows again for the row total.
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
+		// The sink keeps its own error and also returns it, so the breaker
+		// and the pool hear of a fetch that found the cluster gone.
 		return streamErr
 	}, readAttrs(name, o)...)
 	m := observe.MetricsFrom(ctx)
