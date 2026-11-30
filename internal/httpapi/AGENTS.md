@@ -103,7 +103,7 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   sink as the reader does. A statement without a result set is one
   empty batch with no columns, which encodes as an empty result. The
   JSON body of every result route is the array of results (ADR-0010).
-- `?batch_size=` sets the rows per batch on the query endpoint and the
+- `?batch_size=` sets the most rows per batch on the query endpoint and the
   table reader, and `parseBatchSize` reads it for both. A bad value is
   400 before the body is read or the cluster is called.
 - The table reader is `GET /api/v2/tables/{name}/rows`. `?columns=a,b`
