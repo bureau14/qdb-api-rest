@@ -161,17 +161,20 @@ func secretOf(c Credentials) string {
 	return b.String()
 }
 
-// Open returns an instance with the cluster attached as qdb and the
-// client query policy enforced. A setup error closes the connector and
-// returns no instance. Only a failed cluster attach wraps ErrAttach.
+// Open returns an instance with the cluster attached as qdb and with
+// external access and configuration changes restricted. A failure after
+// the connector opens closes it and returns no instance. Only a failed
+// cluster attach wraps ErrAttach.
 func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Credentials) (*Instance, error) {
-	// The caller receives the instance only after setup succeeds.
+	// Each user gets an in-memory database with its own QuasarDB catalog.
 	//
-	//  1. DuckDB opens the connector with the operator's configuration.
-	//  2. Setup attaches the cluster and locks the instance for client queries.
-	//  3. A setup failure closes the connector to discard the instance.
+	//  1. The connector applies the local engine settings before any attach.
+	//  2. The setup connection leaves the catalog and policy in place for later connections.
+	//  3. A failure discards the database even if the cluster attach succeeded.
 
 	// 1. open the connector
+	// The initializer would run on every connection. The setup below runs
+	// once per instance.
 	connector, err := duckdb.NewConnector(dsn(duck), nil)
 	if err != nil {
 		return nil, err
@@ -190,10 +193,11 @@ func attach(ctx context.Context, connector *duckdb.Connector, settings []string,
 	// The setup connection attaches the catalog and sets the instance policy
 	// for every connection that follows.
 	//
-	//  1. Setup configures qdb-duck and creates the user's temporary secret.
+	//  1. Setup makes the settings and the user's temporary secret available to qdb-duck for the attach.
 	//  2. The cluster attach uses the secret while external access is available.
-	//  3. Setup disables external operations under ADR-0017. It locks the
-	//     configuration last because the lock prevents those settings from changing.
+	//  3. Setup restricts filesystem access, external catalogs and extensions
+	//     under ADR-0017. The lock comes last because it prevents the policy
+	//     settings from changing.
 
 	// 1. configure qdb-duck and create the secret
 	conn, err := connector.Connect(ctx)
@@ -215,6 +219,7 @@ func attach(ctx context.Context, connector *duckdb.Connector, settings []string,
 		return fmt.Errorf("%w: %w", ErrAttach, err)
 	}
 	// 3. disable external operations and lock the configuration
+	// The driver executes the statements in order and returns at the first failure.
 	_, err = exec.ExecContext(ctx, `
 SET enable_external_access = false;
 SET autoinstall_known_extensions = false;
