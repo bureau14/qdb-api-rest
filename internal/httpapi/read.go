@@ -30,8 +30,8 @@ func parseTime(params url.Values, key string) (time.Time, error) {
 	return t, nil
 }
 
-// parseBatchSize reads the batch_size parameter, the rows per batch of a
-// result. An absent parameter means model.BatchSize. A value that is not
+// parseBatchSize reads the batch_size parameter, the most rows per batch
+// of a result. An absent parameter means model.BatchSize. A value that is not
 // a whole number from model.BatchSize to model.MaxBatchSize is an error
 // that names the value.
 func parseBatchSize(params url.Values) (int, error) {
@@ -84,8 +84,8 @@ func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 	return attrs
 }
 
-// handleReadTable streams the table the path names, batch by batch, in
-// the negotiated format and at the request's batch size, as the bearer's
+// handleReadTable streams the table the path names in the negotiated
+// format, in batches of at most the request's batch size, as the bearer's
 // user.
 func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -95,8 +95,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//
 	// 1. It reads the parameters, and a bad time or a bad batch size is
 	//    the caller's 400.
-	// 2. It reads the table through query.Stream, which cuts the batches
-	//    to the batch size, and the encoder streams them inside the sink
+	// 2. It reads the table through query.Stream, which bounds the batches
+	//    at the batch size, and the encoder streams them inside the sink
 	//    through counters of bytes and rows that feed the metrics.
 	// 3. A stream failure is 500 while no byte has gone out. After the
 	//    first byte the stream is cut and the failure is only logged.
@@ -117,9 +117,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	var streamErr error
 	var rows int64
 	u := caller(r)
-	// The bulk reader fetches o.BatchSize rows at a time, so most batches
-	// are a slice of one fetch. It promises at most that many rows per
-	// fetch, so query.Stream still cuts the batches.
+	// The bulk reader fetches at most o.BatchSize rows at a time, so every
+	// fetch passes query.Stream's bound as it is.
 	err = query.Stream(ctx, observe.EngineBulkReader, u, o.BatchSize, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
 	}, func(batches model.Batches) error {
