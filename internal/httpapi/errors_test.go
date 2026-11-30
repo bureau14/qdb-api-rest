@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,17 +39,26 @@ func withHeader(headers map[string]string, name, value string) map[string]string
 	return out
 }
 
-// TestErrorRows: on each cluster, every row answers its status, its
-// challenge and a problem body. Two fixed tables of one column each, an
-// int64 and a double, give the reader rows and the ingest rows a table
-// to name.
+// TestErrorRows checks the status, challenge and problem body on both
+// clusters. The DuckDB sandbox rows also check the policy denial in the
+// problem detail.
 func TestErrorRows(t *testing.T) {
+	// The test exercises the v2 handler on both clusters. The secure
+	// fixture adds the rows for anonymous clients.
+	//
+	//  1. Some reader and ingest requests need real tables to reach the error they exercise.
+	//  2. The test prepares the requests and expected responses for the cluster.
+	//     A sandbox row requires a DuckDB denial reason because unrelated failures can also return 400.
+	//  3. One runner checks the HTTP problem shape for both groups of requests.
+
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		// 1. create the fixture tables
 		s := newServer(t, f)
 		a := table.Table{Name: "qdbtest_errors_a", Columns: []table.Column{{Name: "c0", Type: qdbapi.TsColumnInt64}}}
 		b := table.Table{Name: "qdbtest_errors_b", Columns: []table.Column{{Name: "c0", Type: qdbapi.TsColumnDouble}}}
 		table.CreateAs(t, s.c, s.user, a)
 		table.CreateAs(t, s.c, s.user, b)
+		// 2. prepare requests and their expected responses
 		bearer := map[string]string{"Authorization": "Bearer " + s.token}
 		jsonBody := map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": "application/json"}
 		csvBody := map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": encoding.CSVContentType}
@@ -182,7 +192,10 @@ func TestErrorRows(t *testing.T) {
 				rows[name] = row
 			}
 		}
-		for name, tc := range rows {
+		sandboxRows := duckDBSandboxRows(t, f, bearer)
+
+		// 3. run each request and check its problem body
+		checkRow := func(name string, tc errorRow, policyDenial *regexp.Regexp) {
 			resp := s.send(tc.method, tc.path, tc.body, tc.headers)
 			if resp.Code != tc.status {
 				t.Errorf("%s: status %d, want %d: %s", name, resp.Code, tc.status, resp.Body.String())
@@ -194,6 +207,15 @@ func TestErrorRows(t *testing.T) {
 			if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil || p.Status != tc.status || p.Title != http.StatusText(tc.status) {
 				t.Errorf("%s: problem body %s (%v)", name, resp.Body.String(), err)
 			}
+			if policyDenial != nil && !policyDenial.MatchString(p.Detail) {
+				t.Errorf("%s: problem detail %q, want pattern %q", name, p.Detail, policyDenial)
+			}
+		}
+		for name, tc := range rows {
+			checkRow(name, tc, nil)
+		}
+		for _, tc := range sandboxRows {
+			checkRow(tc.name, tc.request, tc.denial)
 		}
 	})
 }
