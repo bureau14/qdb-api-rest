@@ -35,7 +35,7 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 	//    the first batch shows the schema.
 	// 2. It checks the ctx and writes each batch whole, so a client that
 	//    left is noticed at the batch boundary. The batch keeps the size its
-	//    producer gave it, which query.Stream sets for every result the
+	//    producer gave it, which query.Stream bounds for every result the
 	//    server sends.
 	// 3. It ends the stream.
 	var ipcw *ipc.Writer
