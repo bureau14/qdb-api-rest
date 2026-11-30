@@ -146,11 +146,7 @@ func duck(t table.T, c *qdb.Cluster, u qdb.User, q string) arrow.RecordBatch {
 		t.Fatalf("duckdb %s: %v", q, err)
 	}
 	defer qdbflight.Release(recs)
-	out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
-	if err != nil {
-		t.Fatalf("join the batches of %s: %v", q, err)
-	}
-	return out
+	return table.Concat(t, schema, recs)
 }
 
 // engine adds the engine header to the context the client sends, as a
@@ -527,11 +523,7 @@ func catalogRows(t *testing.T, cl *flightsql.Client, ctx context.Context) func(*
 			t.Fatalf("DoGet: %v", err)
 		}
 		defer qdbflight.Release(recs)
-		out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
-		if err != nil {
-			t.Fatalf("join the catalog rows: %v", err)
-		}
-		return out
+		return table.Concat(t, schema, recs)
 	}
 }
 

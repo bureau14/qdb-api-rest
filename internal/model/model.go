@@ -65,50 +65,6 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 	return rec
 }
 
-// ConcatBatches returns one batch with the rows of the batches in order,
-// under the schema they share, with the copies allocated from mem. No
-// batches give an empty batch of the schema, one batch comes back
-// retained, and more batches are copied into new buffers. The caller
-// releases the result. The error names the column that failed to join.
-func ConcatBatches(mem memory.Allocator, schema *arrow.Schema, recs []arrow.RecordBatch) (arrow.RecordBatch, error) {
-	// array.Concatenate needs at least one array, and a receiver still
-	// needs the schema.
-	if len(recs) == 0 {
-		return EmptyBatch(schema), nil
-	}
-	if len(recs) == 1 {
-		recs[0].Retain()
-		return recs[0], nil
-	}
-	cols := make([]arrow.Array, 0, schema.NumFields())
-	// The new batch retains its columns, so releasing them here leaves the
-	// batch as their only owner. On an error, the release frees the columns
-	// joined so far.
-	defer func() {
-		for _, c := range cols {
-			c.Release()
-		}
-	}()
-	// array.Concatenate joins arrays, so each column is joined across the
-	// batches on its own.
-	for i := range schema.NumFields() {
-		parts := make([]arrow.Array, len(recs))
-		for j, r := range recs {
-			parts[j] = r.Column(i)
-		}
-		col, err := array.Concatenate(parts, mem)
-		if err != nil {
-			return nil, fmt.Errorf("concatenate column %s: %w", schema.Field(i).Name, err)
-		}
-		cols = append(cols, col)
-	}
-	rows := int64(0)
-	for _, r := range recs {
-		rows += r.NumRows()
-	}
-	return array.NewRecordBatch(schema, cols, rows), nil
-}
-
 // Rebatch returns the batches of src, in order, with none above n rows. A
 // batch of at most n rows passes through as it is, and a larger one is cut
 // into zero-copy slices of n rows, the last one shorter. No row is copied.

@@ -402,6 +402,45 @@ func WithTable(t T, tbl Table) arrow.RecordBatch {
 	return out
 }
 
+// Concat returns one batch with the rows of the batches in order, under
+// the schema they share, so a test compares a result however the server
+// cut it. No batches give an empty batch of the schema, and one batch
+// comes back retained. The caller releases the result, and a failed join
+// fails the test.
+func Concat(t T, schema *arrow.Schema, recs []arrow.RecordBatch) arrow.RecordBatch {
+	t.Helper()
+	// array.Concatenate needs at least one array, and a receiver still
+	// needs the schema.
+	if len(recs) == 0 {
+		return model.EmptyBatch(schema)
+	}
+	if len(recs) == 1 {
+		recs[0].Retain()
+		return recs[0]
+	}
+	cols := make([]arrow.Array, schema.NumFields())
+	// array.Concatenate joins arrays, so each column is joined across the
+	// batches on its own.
+	for i := range cols {
+		parts := make([]arrow.Array, len(recs))
+		for j, r := range recs {
+			parts[j] = r.Column(i)
+		}
+		var err error
+		if cols[i], err = array.Concatenate(parts, memory.DefaultAllocator); err != nil {
+			t.Fatalf("concatenate column %s: %v", schema.Field(i).Name, err)
+		}
+		// The new batch retains its columns, so it is their only owner once
+		// this release runs.
+		defer cols[i].Release()
+	}
+	rows := int64(0)
+	for _, r := range recs {
+		rows += r.NumRows()
+	}
+	return array.NewRecordBatch(schema, cols, rows)
+}
+
 // Body returns the rows of the tables as one batch, with $table on each
 // row, in the shape an ingest body carries. A test runs a format's encoder
 // over it once to get a body of that format, with no header to strip and
@@ -416,10 +455,7 @@ func Body(t T, tables ...Table) arrow.RecordBatch {
 	}
 	// The batches share the first one's schema, because one body is one
 	// column list.
-	out, err := model.ConcatBatches(memory.DefaultAllocator, parts[0].Schema(), parts)
-	if err != nil {
-		t.Fatalf("join the tables: %v", err)
-	}
+	out := Concat(t, parts[0].Schema(), parts)
 	t.Cleanup(out.Release)
 	return out
 }

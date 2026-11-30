@@ -17,12 +17,10 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/flight/flightsql"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
 )
 
@@ -99,11 +97,7 @@ func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arr
 		t.Fatalf("DoGet %s: %v", q, err)
 	}
 	defer Release(recs)
-	out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
-	if err != nil {
-		t.Fatalf("join the batches of %s: %v", q, err)
-	}
-	return out
+	return table.Concat(t, schema, recs)
 }
 
 // Prepare prepares a query, answers the prepare's dataset schema and the
@@ -144,11 +138,7 @@ func Prepare(t table.T, cl *flightsql.Client, ctx context.Context, q string) (*a
 		t.Fatalf("DoGet prepared %s: %v", q, err)
 	}
 	defer Release(recs)
-	out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
-	if err != nil {
-		t.Fatalf("join the batches of prepared %s: %v", q, err)
-	}
-	return ps.DatasetSchema(), out
+	return ps.DatasetSchema(), table.Concat(t, schema, recs)
 }
 
 // FromIPC reads an Arrow IPC stream into one batch the caller releases,
@@ -176,11 +166,7 @@ func FromIPC(t table.T, r io.Reader) arrow.RecordBatch {
 	}
 	// One batch, as Execute answers, joined before the retained ones go.
 	defer Release(recs)
-	out, err := model.ConcatBatches(memory.DefaultAllocator, rdr.Schema(), recs)
-	if err != nil {
-		t.Fatalf("join the arrow stream: %v", err)
-	}
-	return out
+	return table.Concat(t, rdr.Schema(), recs)
 }
 
 // Same reports whether got and want carry equal schemas and equal
