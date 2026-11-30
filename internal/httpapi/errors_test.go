@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,10 +41,9 @@ func withHeader(headers map[string]string, name, value string) map[string]string
 	return out
 }
 
-// TestErrorRows: on each cluster, every row answers its status, its
-// challenge and a problem body. Two fixed tables of one column each, an
-// int64 and a double, give the reader rows and the ingest rows a table
-// to name.
+// TestErrorRows checks the status, challenge and problem body on both
+// clusters. The DuckDB sandbox rows also check the policy denial in the
+// problem detail.
 func TestErrorRows(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		s := newServer(t, f)
@@ -153,6 +155,29 @@ func TestErrorRows(t *testing.T) {
 			"ingest: tables of differing type": {http.MethodPost, ingest(""), csvHeader + "qdbtest_errors_a,2020-01-01T00:00:00Z,1\nqdbtest_errors_b,2020-01-01T00:00:00Z,1\n", csvBody, http.StatusBadRequest, ""},
 			"ingest: no such table":            {http.MethodPost, ingest(""), csvHeader + "qdbtest_errors_none,2020-01-01T00:00:00Z,1\n", csvBody, http.StatusNotFound, ""},
 		}
+		quoteSQL := func(value string) string {
+			return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		}
+		sandboxDir := t.TempDir()
+		readPath := filepath.Join(sandboxDir, "sandbox-read.txt")
+		const contents = "DuckDB sandbox file fixture\n"
+		if err := os.WriteFile(readPath, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The handler runs in this process, so this read proves the file
+		// would be available without DuckDB's filesystem policy.
+		if got, err := os.ReadFile(readPath); err != nil || string(got) != contents {
+			t.Fatalf("read sandbox fixture: got %q, want %q (%v)", got, contents, err)
+		}
+
+		sandboxDetails := make(map[string][]string)
+		addSandboxRow := func(name, sql string, details ...string) {
+			rows[name] = errorRow{http.MethodPost, "/api/v2/query", "#sql " + sql, bearer, http.StatusBadRequest, ""}
+			sandboxDetails[name] = details
+		}
+		addSandboxRow("query: sandbox file read", "SELECT * FROM read_text("+quoteSQL(readPath)+")",
+			"file system operations are disabled by configuration")
+
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
 		// the refusal as an invalid token. These rows run on the secure
@@ -193,6 +218,14 @@ func TestErrorRows(t *testing.T) {
 			var p problem
 			if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil || p.Status != tc.status || p.Title != http.StatusText(tc.status) {
 				t.Errorf("%s: problem body %s (%v)", name, resp.Body.String(), err)
+			}
+			if details := sandboxDetails[name]; len(details) > 0 {
+				matched := slices.ContainsFunc(details, func(detail string) bool {
+					return strings.Contains(p.Detail, detail)
+				})
+				if !matched {
+					t.Errorf("%s: problem detail %q, want one of %q", name, p.Detail, details)
+				}
 			}
 		}
 	})
