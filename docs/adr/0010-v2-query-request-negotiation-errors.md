@@ -29,9 +29,13 @@ so a change after release is a protocol change.
    QuasarDB query is a line of text.
 3. **One way in**: `POST` with the body. There is no `?query=` and no
    `GET`. A GET form can be added later without touching this one.
-4. **`?batch_size=<rows>` sets the rows per batch** of the result, a
-   whole number from 2048 to 65536, and 2048 when absent. Every batch
-   but the last has that many rows, whichever engine runs the query.
+4. **`?batch_size=<rows>` sets the most rows per batch** of the result,
+   a whole number from 2048 to 65536, and 2048 when absent. No batch has
+   more rows, whichever engine runs the query, and no row is copied to
+   fill a batch. A native result comes in batches of exactly that many
+   rows, the last one shorter. A table read and a `#sql` result keep the
+   batches their engine hands over, cut where one is too large, so a
+   `#sql` result comes in DuckDB vectors of 2048 rows whatever the size.
    Anything else is 400. The lower end is the default, so a client can
    ask only for batches no smaller than the ones the server sends anyway,
    and never for one JSON element per row. The upper end was not
@@ -51,8 +55,8 @@ so a change after release is a protocol change.
    decided before the first byte: a native batch is materialized before
    anything is written, and DuckDB answers a `#sql` query's errors
    before its first batch, so every engine error is known up front. The
-   JSON body is a top-level array of results, one per batch of the
-   request's batch size, for either engine (owner, 2026-10-19). A
+   JSON body is a top-level array of results, one per batch of at most
+   the request's batch size, for either engine (owner, 2026-10-19). A
    failure in the middle of the stream
    cuts the stream and is logged. It is not a status.
 
@@ -122,25 +126,25 @@ so a change after release is a protocol change.
 
 ## Alternatives rejected
 
-| Alternative                                                    | Why not                                                                                                                      |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| A JSON envelope or `?query=` for the query                     | the query is the resource's whole input, and a format or a database belongs in a header or config                            |
-| `?format=`, or 406 on no match                                 | one mechanism, the brief's table, and an unmatched `Accept` still gets the default                                           |
-| A house error envelope                                         | RFC 9457 has a registered media type and a fixed vocabulary a client parses without knowing us                               |
-| 500 for every cluster error, or 200 + error                    | a run of 5xx ejects a healthy gateway, and a problem under 200 is parsed as a result                                         |
-| An `ErrorType` to status table now                             | no client asks for it yet, and one row when one does                                                                         |
-| Not checking `Content-Type`, no body cap                       | one comparison turns a JSON body into a clear 415, and one line bounds what a request can read                               |
-| A writer that flushes per encoder write                        | the encoder's and `net/http`'s buffers already stream, and a flush only adds chunk frames                                    |
-| Deferring the `typ` check to M3                                | one line, and a refresh token is never a data-plane credential                                                               |
-| 403 for a refused credential                                   | the cluster never accepted the identity                                                                                      |
-| A JSON object for a native query and the array for `#sql`      | one route would answer two JSON shapes by its query text, and the dispatcher would need two result paths (owner, 2026-10-19) |
-| One JSON object merging every batch                            | a columnar object finishes column one before column two starts, so it cannot stream                                          |
-| 400 for a refused credential                                   | it blames the request, and the token is what failed                                                                          |
-| Leaving DuckDB vectors as they come under a `batch_size` bound | a `#sql` result could then never have batches larger than one vector (owner, 2026-11-30)                                     |
-| No lower end for `batch_size`                                  | a size of 1 makes one JSON element per row (owner, 2026-11-30)                                                               |
-| A default `batch_size` of 65536                                | the default of 2048 keeps the server's memory low (owner, 2026-11-30)                                                        |
-| Skipping the rebatch when no `batch_size` is given             | it would be a second result path beside the one every result takes (owner, 2026-11-30)                                       |
-| `batch_rows`, or a request header, for the batch size          | the owner picked the query parameter `batch_size` (owner, 2026-11-30)                                                        |
+| Alternative                                               | Why not                                                                                                                      |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| A JSON envelope or `?query=` for the query                | the query is the resource's whole input, and a format or a database belongs in a header or config                            |
+| `?format=`, or 406 on no match                            | one mechanism, the brief's table, and an unmatched `Accept` still gets the default                                           |
+| A house error envelope                                    | RFC 9457 has a registered media type and a fixed vocabulary a client parses without knowing us                               |
+| 500 for every cluster error, or 200 + error               | a run of 5xx ejects a healthy gateway, and a problem under 200 is parsed as a result                                         |
+| An `ErrorType` to status table now                        | no client asks for it yet, and one row when one does                                                                         |
+| Not checking `Content-Type`, no body cap                  | one comparison turns a JSON body into a clear 415, and one line bounds what a request can read                               |
+| A writer that flushes per encoder write                   | the encoder's and `net/http`'s buffers already stream, and a flush only adds chunk frames                                    |
+| Deferring the `typ` check to M3                           | one line, and a refresh token is never a data-plane credential                                                               |
+| 403 for a refused credential                              | the cluster never accepted the identity                                                                                      |
+| A JSON object for a native query and the array for `#sql` | one route would answer two JSON shapes by its query text, and the dispatcher would need two result paths (owner, 2026-10-19) |
+| One JSON object merging every batch                       | a columnar object finishes column one before column two starts, so it cannot stream                                          |
+| 400 for a refused credential                              | it blames the request, and the token is what failed                                                                          |
+| Exact batches of `batch_size` rows                        | joining DuckDB vectors and short fetches copies the rows of every such batch (owner, 2026-11-30)                             |
+| No lower end for `batch_size`                             | a size of 1 makes one JSON element per row (owner, 2026-11-30)                                                               |
+| A default `batch_size` of 65536                           | the default of 2048 keeps the server's memory low (owner, 2026-11-30)                                                        |
+| Skipping the rebatch when no `batch_size` is given        | it would be a second result path beside the one every result takes (owner, 2026-11-30)                                       |
+| `batch_rows`, or a request header, for the batch size     | the owner picked the query parameter `batch_size` (owner, 2026-11-30)                                                        |
 
                                      |
 
