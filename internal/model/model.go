@@ -105,3 +105,99 @@ func ConcatBatches(mem memory.Allocator, schema *arrow.Schema, recs []arrow.Reco
 	}
 	return array.NewRecordBatch(schema, cols, rows), nil
 }
+
+// Rebatch returns the rows of src as batches of n rows, in order, and
+// only the last batch has fewer. The batches that join rows of several
+// source batches are copied into buffers from mem. An error of src, or of
+// a copy, is the last element. It panics when n is below 1.
+func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
+	// Rebatch lays the rows of the source batches end to end and cuts them
+	// every n rows, whatever the sizes of the source batches. It keeps the
+	// pending rows as zero-copy slices of the source batches, so a source
+	// batch stays alive only while a pending slice still needs it.
+	//
+	// 1. For each source batch, it slices off as many rows as the pending
+	//    batch still lacks, until the source batch is used up. A full
+	//    pending batch is joined and yielded at once, so the slices of one
+	//    source batch never wait for the next one.
+	// 2. After the last source batch, it yields what is pending as the
+	//    short last batch.
+	// 3. A source whose batches hold no rows yields one empty batch of its
+	//    schema, because every receiver expects a batch and the Arrow
+	//    encoder reads the schema from the first batch.
+
+	// A batch size below 1 would never fill a batch, and every caller
+	// passes a checked size.
+	if n < 1 {
+		panic(fmt.Sprintf("model: batch size %d is below 1", n))
+	}
+	return func(yield func(arrow.RecordBatch, error) bool) {
+		var (
+			pending []arrow.RecordBatch
+			rows    int64
+			yielded bool
+			schema  *arrow.Schema
+		)
+		// An early break or an error leaves pending slices, and they are
+		// released here.
+		defer func() {
+			for _, p := range pending {
+				p.Release()
+			}
+		}()
+		// flush joins the pending rows into one batch, yields it, and
+		// reports whether the receiver wants more.
+		flush := func() bool {
+			out, err := ConcatBatches(mem, pending[0].Schema(), pending)
+			for _, p := range pending {
+				p.Release()
+			}
+			pending, rows, yielded = pending[:0], 0, true
+			if err != nil {
+				yield(nil, err)
+				return false
+			}
+			more := yield(out, nil)
+			out.Release()
+			return more
+		}
+
+		// 1. slice the source batches
+		for rec, err := range src {
+			// The pending rows are dropped, because the error ends the
+			// sequence.
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			schema = rec.Schema()
+			for off := int64(0); off < rec.NumRows(); {
+				// The rows this source batch still has, capped at what the
+				// pending batch lacks.
+				k := min(int64(n)-rows, rec.NumRows()-off)
+				pending = append(pending, rec.NewSlice(off, off+k))
+				rows, off = rows+k, off+k
+				if rows == int64(n) && !flush() {
+					return
+				}
+			}
+		}
+
+		// 2. yield the short last batch
+		if rows > 0 {
+			flush()
+			return
+		}
+
+		// 3. answer the schema of an empty result
+		// A result of a whole number of batches has nothing pending here,
+		// and its batches have already gone out.
+		if yielded {
+			return
+		}
+		// src is never empty, so its last batch gave the schema.
+		e := EmptyBatch(schema)
+		yield(e, nil)
+		e.Release()
+	}
+}
