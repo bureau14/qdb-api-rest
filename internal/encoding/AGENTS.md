@@ -93,7 +93,7 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   metadata included, and interprets no column type. The wire is the IPC
   streaming format without in-format buffer compression (HTTP
   `Accept-Encoding` compression is independent of it).
-  `model.Rebatch` cuts the record batches to the request's batch size
+  `model.Rebatch` bounds the record batches at the request's batch size
   before they reach the encoder. A batch of no
   rows is not written, so a result of no rows is the schema and the
   marker alone, which is a complete stream. A stream of batches opens on
