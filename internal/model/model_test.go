@@ -15,22 +15,23 @@ import (
 // the row numbers.
 var numbered = arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int64}}, nil)
 
-// numberedBatch returns a batch of rows rows from mem whose values count
-// up from first. The caller releases it.
-func numberedBatch(mem memory.Allocator, first, rows int) arrow.RecordBatch {
+// numberedBatch returns a batch of n rows, allocated from mem, whose
+// values count up from first. The caller releases it.
+func numberedBatch(mem memory.Allocator, first, n int) arrow.RecordBatch {
 	b := array.NewInt64Builder(mem)
 	defer b.Release()
-	for i := range rows {
+	for i := range n {
 		b.Append(int64(first + i))
 	}
 	col := b.NewArray()
 	defer col.Release()
-	return array.NewRecordBatch(numbered, []arrow.Array{col}, int64(rows))
+	return array.NewRecordBatch(numbered, []arrow.Array{col}, int64(n))
 }
 
 // lentSource returns a Batches of one numbered batch per size, numbered
 // across the batches, and an error after them when err is not nil. It
-// releases each batch after yield returns, as the producers do.
+// releases each batch after yield returns, as the lent sequences of
+// internal/qdb and internal/olap do.
 func lentSource(mem memory.Allocator, sizes []int, err error) Batches {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		first := 0
@@ -62,8 +63,8 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 	//    because a Batches is never empty.
 	// 2. It consumes the sequence through a checked allocator and keeps the
 	//    row count and the values of each batch.
-	// 3. It checks that every batch but the last has n rows, that the last
-	//    has 1 to n rows, and that the values count up from 0.
+	// 3. It checks that the batches hold the rows in order and are full,
+	//    except a short last one.
 	// 4. A source whose batches hold no rows gives one batch of no rows
 	//    with the source schema.
 	// 5. After the sequence ends, the checked allocator holds no bytes,
@@ -71,6 +72,9 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 	//    the same allocator.
 	rapid.Check(t, func(t *rapid.T) {
 		// 1. draw the sizes
+		// Source batches of up to 40 rows against n of up to 16 make most
+		// draws cut one source batch several times and join rows of
+		// neighbouring source batches.
 		sizes := rapid.SliceOfN(rapid.IntRange(0, 40), 1, 20).Draw(t, "source sizes")
 		n := rapid.IntRange(1, 16).Draw(t, "n")
 		// Zero means the receiver takes every batch.
@@ -98,12 +102,15 @@ func TestRebatchCutsRowsInOrder(t *testing.T) {
 		for _, s := range sizes {
 			total += s
 		}
-		// The receiver stopped early when it took fewer batches than the
-		// rows fill, and an empty result is one batch.
+		// Rebatch yields ceil(total/n) batches, or one for an empty result,
+		// so a receiver that takes fewer stops early. One that takes as many
+		// sees the whole sequence.
 		stopped := take > 0 && take < max(1, (total+n-1)/n)
 		if stopped && len(counts) != take {
 			t.Fatalf("sizes %v, n %d: the receiver took %d batches of %d", sizes, n, len(counts), take)
 		}
+		// The one batch of an empty result has no rows, and step 4 checks
+		// it.
 		for i, c := range counts {
 			last := i == len(counts)-1 && !stopped
 			if (!last && c != int64(n)) || (last && total > 0 && (c < 1 || c > int64(n))) {
