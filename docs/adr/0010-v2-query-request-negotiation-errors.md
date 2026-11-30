@@ -32,7 +32,10 @@ so a change after release is a protocol change.
 4. **`?batch_size=<rows>` sets the rows per batch** of the result, a
    whole number from 2048 to 65536, and 2048 when absent. Every batch
    but the last has that many rows, whichever engine runs the query.
-   Anything else is 400. The table reader takes the same parameter.
+   Anything else is 400. The lower end keeps a client from asking for
+   one JSON element per row, and the upper end was not measured. The
+   table reader, `GET /api/v2/tables/{name}/rows`, takes the same
+   parameter.
 
 ### Response
 
