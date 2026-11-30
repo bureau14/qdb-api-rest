@@ -29,32 +29,37 @@ so a change after release is a protocol change.
    QuasarDB query is a line of text.
 3. **One way in**: `POST` with the body. There is no `?query=` and no
    `GET`. A GET form can be added later without touching this one.
+4. **`?batch_size=<rows>` sets the rows per batch** of the result, a
+   whole number from 2048 to 65536, and 2048 when absent. Every batch
+   but the last has that many rows, whichever engine runs the query.
+   Anything else is 400. The table reader takes the same parameter.
 
 ### Response
 
-4. **`Accept` selects the encoder**: `application/json` (columnar, the
+5. **`Accept` selects the encoder**: `application/json` (columnar, the
    v2 shape), `application/x-ndjson`, `text/csv`,
    `application/vnd.apache.arrow.stream`. The listed media ranges are
    read in order and the first one an encoder matches wins. `*/*`, an
    absent header and no match all mean JSON. `q` weights are not read.
    A client that wants a format names it (`text/csv;q=0` selects CSV).
-5. **200, `Content-Type` from the encoder, body chunked.** The status is
+6. **200, `Content-Type` from the encoder, body chunked.** The status is
    decided before the first byte: a native batch is materialized before
    anything is written, and DuckDB answers a `#sql` query's errors
    before its first batch, so every engine error is known up front. The
-   JSON body is a top-level array of results, one per batch, for either
-   engine (owner, 2026-10-19). A failure in the middle of the stream
+   JSON body is a top-level array of results, one per batch of the
+   request's batch size, for either engine (owner, 2026-10-19). A
+   failure in the middle of the stream
    cuts the stream and is logged. It is not a status.
 
 ### Errors
 
-6. **Every v2 error is an RFC 9457 problem details body**,
+7. **Every v2 error is an RFC 9457 problem details body**,
    `application/problem+json`, with `status`, `title` (the status text)
    and `detail`. `type` and `instance` are omitted (`about:blank`, and
    the request id is already the `X-Request-Id` header). A 200 never
    carries an error body, because the status line is the one signal
    every client, `curl -f` and every retry policy reads.
-7. **The status says who failed**, because load balancers and service
+8. **The status says who failed**, because load balancers and service
    meshes act on it. A run of 5xx ejects a backend, and a client typing
    invalid queries must not eject a healthy gateway.
 
@@ -87,13 +92,13 @@ so a change after release is a protocol change.
 
 ### Bearer
 
-8. **`Authorization: Bearer <token>`**, with the scheme case-insensitive
+9. **`Authorization: Bearer <token>`**, with the scheme case-insensitive
    (RFC 9110) and one token. There is no `?token=` and no cookie. v2
    does not carry a token in a URL.
-9. **The token's `typ` must be `access`.** A refresh token is a
-   credential for `POST /api/v2/auth/refresh` only, never for the data
-   plane. The v1 12h token is an access token.
-10. **The middleware is applied per route, never to the mux**, so the
+10. **The token's `typ` must be `access`.** A refresh token is a
+    credential for `POST /api/v2/auth/refresh` only, never for the data
+    plane. The v1 12h token is an access token.
+11. **The middleware is applied per route, never to the mux**, so the
     probes and the login are unauthenticated. There are no anonymous
     requests. An anonymous caller logs in with empty credentials and
     receives a token.
