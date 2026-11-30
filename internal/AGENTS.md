@@ -43,9 +43,9 @@ decisions are in `docs/adr/`.
 - A query result outside `internal/qdb` is the Arrow record batch the
   binding builds through `qdb_query_arrow`, and nothing else.
   `Cluster.Query` hands the batch to a sink as a sequence of one
-  (`model.Batches`), as `Cluster.Read` and `Cluster.Duck` hand out
-  batches, so every result in the binary is read one way, and
-  `query.Stream` cuts it into batches of the caller's batch size through
+  (`model.Batches`). `Cluster.Read` and `Cluster.Duck` hand out the same
+  type, so every result in the binary is read one way. `query.Stream`
+  cuts each result into batches of the caller's batch size through
   `model.Rebatch`. The session is back in its pool before the sink runs,
   and the batch outlives the session. The sink borrows the batch, and
   `Query` releases it after the sink returns, so a sink that never
@@ -57,8 +57,9 @@ decisions are in `docs/adr/`.
   columnar result paths are not called.
 - A table read is a sequence of such batches (`model.Batches`), one per
   fetch of the bulk reader, at most `ReadOptions.BatchSize` rows each,
-  handed to a sink while the session is held, and `query.Stream` cuts
-  them through `model.Rebatch`.
+  handed to a sink while the session is held. The bulk reader promises
+  no more than that bound, so `query.Stream` cuts the batches through
+  `model.Rebatch`, which makes every batch but the last full.
   `Cluster.Read` leases one session of the caller's pool for as long as
   the sink runs, and it is not retried. The sink borrows each batch
   until yield returns, and the sequence releases it then, so a value
@@ -296,9 +297,8 @@ decisions are in `docs/adr/`.
   evident from the assertion.
 - Data-shaped behaviour gets property tests (`pgregory.net/rapid`).
   Wire-shaped behaviour gets the e2e harness (`tests/e2e/`).
-- The batch shape of a result is the handler's and the encoder's
-  behaviour, and `TestBatchSize` tests it in process (owner,
-  2026-11-30).
+- `TestBatchSize` tests the rows per batch that each HTTP route
+  answers in process, and no e2e step checks them (owner, 2026-11-30).
 - The metrics have no Go tests, because such a test adds bloat and
   little value (owner, 2026-11-02). The round trip's scrape asserts each
   series by name, and the stress's budget step reads the budget gauge.
