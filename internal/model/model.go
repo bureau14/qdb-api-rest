@@ -142,8 +142,7 @@ func Rebatch(src Batches, n int, mem memory.Allocator) Batches {
 			yielded bool
 			schema  *arrow.Schema
 		)
-		// An early break or an error leaves pending slices, and they are
-		// released here.
+		// A source error leaves pending slices, and they are released here.
 		defer func() {
 			for _, p := range pending {
 				p.Release()
