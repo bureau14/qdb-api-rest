@@ -257,9 +257,10 @@ func (NDJSON) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[a
 		if err != nil {
 			return err
 		}
-		// A client that left is noticed at the next batch. A per-row stride
-		// was rejected, because a batch has at most model.MaxBatchSize rows and
-		// the stride would notice it no sooner.
+		// A client that left is noticed at the next batch. A ctx check every
+		// model.MaxBatchSize rows inside the row loop was rejected, because a
+		// batch has at most that many rows, so the check would never fire
+		// before the next batch.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -336,9 +337,10 @@ func (JSON) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[arr
 		if err != nil {
 			return err
 		}
-		// A client that left is noticed at the next batch. A per-row stride
-		// was rejected, because a batch has at most model.MaxBatchSize rows and
-		// the stride would notice it no sooner.
+		// A client that left is noticed at the next batch. A ctx check every
+		// model.MaxBatchSize rows inside the row loop was rejected, because a
+		// batch has at most that many rows, so the check would never fire
+		// before the next batch.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
