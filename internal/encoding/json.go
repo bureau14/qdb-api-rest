@@ -257,10 +257,8 @@ func (NDJSON) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[a
 		if err != nil {
 			return err
 		}
-		// A client that left is noticed at the next batch. A ctx check every
-		// model.MaxBatchSize rows inside the row loop was rejected, because a
-		// batch the server sends has at most that many rows, so the check
-		// would never fire before the next batch.
+		// A client that left is noticed at the next batch
+		// (internal/encoding/AGENTS.md says why not per row).
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -337,10 +335,8 @@ func (JSON) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[arr
 		if err != nil {
 			return err
 		}
-		// A client that left is noticed at the next batch. A ctx check every
-		// model.MaxBatchSize rows inside the row loop was rejected, because a
-		// batch the server sends has at most that many rows, so the check
-		// would never fire before the next batch.
+		// A client that left is noticed at the next batch
+		// (internal/encoding/AGENTS.md says why not per row).
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -911,8 +907,7 @@ func (JSON) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) ([
 		}
 
 		for i := range rows {
-			// The ctx is checked once per model.MaxBatchSize rows, and the rows are
-			// counted from 1 across the body, as NDJSON counts them
+			// The rows count from 1 across the body, as NDJSON counts them.
 			row++
 			if err := checkChunk(ctx, row); err != nil {
 				release()
