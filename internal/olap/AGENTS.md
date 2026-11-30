@@ -12,9 +12,9 @@ ADR-0017.
   `internal/qdb` owns the instances. It holds each one on the user's
   pool state, opens it on the user's first DuckDB call and closes it with
   the pool. The package knows nothing of `internal/qdb`.
-- `Open` attaches the configured cluster and locks the instance on a
-  connection reserved for server setup. A setup failure discards the
-  instance. ADR-0017, Decision 6, defines the policy for client queries.
+- `Open` attaches the configured cluster and locks DuckDB's configuration
+  on a connection reserved for server setup. A setup failure discards
+  the instance. ADR-0017, Decision 6, defines the policy for client queries.
 - The credentials reach qdb-duck only through a temporary DuckDB
   secret, and the attach names the secret. `secretOf` says why the
   ATTACH string and qdb-duck's `quasar_*` options were rejected.
