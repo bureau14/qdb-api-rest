@@ -179,9 +179,9 @@ code and prose:
    (multi-table), tags, cluster and node status, health.
 4. **Arrow Flight SQL**, minimal implementation, for the Arrow-native
    client ecosystem (ADBC, JDBC).
-5. **Embedded DuckDB** (qdb-duck) behind a dedicated endpoint, which
-   offers full SQL (joins, window functions, the entire DuckDB surface)
-   over QuasarDB data from the same binary.
+5. **Embedded DuckDB** (qdb-duck) offers SQL such as joins and window
+   functions over QuasarDB data from the same binary. Client SQL runs
+   under the external access policy in ADR-0017.
 6. **Security hygiene**: no default cryptographic keys baked into the
    binary, authenticated encryption for tokens, rolling key support,
    short-lived access tokens.
@@ -524,10 +524,11 @@ native C++ DuckDB extension that attaches QuasarDB clusters into DuckDB
 (catalog integration, so schemas and tables are visible and queryable).
 This project embeds DuckDB into the REST binary through go-duckdb (cgo)
 with the quasar extension linked in, behind the `#sql` prefix of
-`POST /api/v2/query` (owner, 2026-10-19). The endpoint exposes full SQL
-(joins, window functions, the entire DuckDB surface) over QuasarDB data
-through the same streaming, content-negotiated response path as
-`POST /api/v2/query`. Tables appear as `qdb.<name>`, and the
+`POST /api/v2/query` (owner, 2026-10-19). DuckDB queries use the endpoint's
+streaming, content-negotiated response path. Client SQL cannot access
+host files, install or load external extensions, attach another external
+database or raise the server's resource limits (ADR-0017, Decision 6).
+Tables appear as `qdb.<name>`, and the
 `qdb_query('qdb', '<native query>')` table function runs a QuasarDB
 query inside DuckDB. go-duckdb's Arrow reader yields the result one
 DuckDB vector at a time, so this path streams on both sides, which the
