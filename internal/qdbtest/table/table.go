@@ -402,12 +402,12 @@ func WithTable(t T, tbl Table) arrow.RecordBatch {
 	return out
 }
 
-// Body joins the tables into the batch an ingest body carries, which is
-// every table's WithTable batch concatenated, so a body of any format is
-// one run of its encoder, with no header to strip and no lines to join.
-// Body takes at least one table, and the tables must share a column list.
-// The fixture releases the batch on the test's cleanup, and an encoder run
-// over it writes a body of that format.
+// Body returns the rows of the tables as one batch, with $table on each
+// row, in the shape an ingest body carries. A test runs a format's encoder
+// over it once to get a body of that format, with no header to strip and
+// no lines to join. Body takes at least one table, and the tables must
+// share a column list. The fixture releases the batch on the test's
+// cleanup.
 func Body(t T, tables ...Table) arrow.RecordBatch {
 	t.Helper()
 	parts := make([]arrow.RecordBatch, len(tables))
