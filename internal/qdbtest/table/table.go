@@ -403,26 +403,19 @@ func WithTable(t T, tbl Table) arrow.RecordBatch {
 }
 
 // Body joins the tables into the batch an ingest body carries, which is
-// every table's WithTable batch concatenated. The tables must share a
-// column list. The fixture releases the batch on the test's cleanup, and an
-// encoder run over it writes a body of that format.
+// every table's WithTable batch concatenated, so a body of any format is
+// one run of its encoder, with no header to strip and no lines to join.
+// Body takes at least one table, and the tables must share a column list.
+// The fixture releases the batch on the test's cleanup, and an encoder run
+// over it writes a body of that format.
 func Body(t T, tables ...Table) arrow.RecordBatch {
 	t.Helper()
-	// The tables become one batch so that a body of any format is one run
-	// of its encoder, with no header to strip and no lines to join.
-	//
-	// 1. It builds the WithTable batch of each table. The batches share a
-	//    schema, because one body is one column list.
-	// 2. It joins the batches under the first batch's schema and releases
-	//    the result on cleanup.
-
-	// 1. one batch per table
 	parts := make([]arrow.RecordBatch, len(tables))
 	for i, tbl := range tables {
 		parts[i] = WithTable(t, tbl)
 	}
-
-	// 2. join the batches
+	// The batches share the first one's schema, because one body is one
+	// column list.
 	out, err := model.ConcatBatches(memory.DefaultAllocator, parts[0].Schema(), parts)
 	if err != nil {
 		t.Fatalf("join the tables: %v", err)
