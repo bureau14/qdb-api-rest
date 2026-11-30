@@ -67,8 +67,8 @@ schema of a query it has not run (owner, 2026-10-24).
    above `internal/qdb` and `internal/olap`, and `httpapi` and
    `flightsql` both call it. `query.Run` hands every result to
    `query.Stream`, which cuts it into batches of the caller's batch size
-   through `model.Rebatch`, so every consumer, the HTTP encoders and the
-   Flight server's `DoGet`, reads batches of one shape. `DoGet` passes
+   through `model.Rebatch`. The HTTP encoders and the Flight server's
+   `DoGet` therefore read batches of one shape. `DoGet` passes
    `model.BatchSize`, because a Flight client cannot send a batch size.
    The dispatcher is `query.Run` in `internal/query`.
 
