@@ -305,10 +305,10 @@ func (s server) checkFlight(t *rapid.T, tbl table.Table, q string) {
 	// 2. It compares the batch with the rows generated, column by column
 	//    by name.
 	// 3. It compares the batch by array equality with the Arrow body of
-	//    POST /api/v2/query for the same query, read into one batch. Every
-	//    text format is already proven equal to the encoder over the
-	//    direct oracle's batches, so this comparison makes Flight equal to
-	//    every HTTP format.
+	//    POST /api/v2/query for the same query, read into one batch. The
+	//    round trip already checks each text format against the encoder
+	//    run over the direct oracle's batches, so this comparison makes
+	//    Flight equal to every HTTP format.
 	ctx := qdbflight.Bearer(context.Background(), s.token)
 
 	// 1. the Flight result joined into one batch
