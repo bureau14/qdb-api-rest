@@ -101,7 +101,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	// 3. A stream failure is 500 while no byte has gone out. After the
 	//    first byte the stream is cut and the failure is only logged.
 	// 4. A call failure arrives before the sink runs. An unknown table is
-	//    404, and writeClusterError answers the rest by ADR-0010's table.
+	//    404, and writeClusterError answers the rest by the table in
+	//    ADR-0010.
 
 	// 1. the parameters
 	o, err := readOptions(r.URL.Query())
@@ -117,9 +118,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	var rows int64
 	u := caller(r)
 	// The bulk reader fetches o.BatchSize rows at a time, so most batches
-	// are a slice of one fetch, and a read holds the current fetch and at
-	// most the tail of the one before it. The reader promises at most that
-	// many rows per fetch, so query.Stream still cuts the batches.
+	// are a slice of one fetch. It promises at most that many rows per
+	// fetch, so query.Stream still cuts the batches.
 	err = query.Stream(ctx, observe.EngineBulkReader, u, o.BatchSize, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
 	}, func(batches model.Batches) error {
