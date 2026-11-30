@@ -68,7 +68,7 @@ schema of a query it has not run (owner, 2026-10-24).
    `flightsql` both call it. `query.Run` hands every result to
    `query.Stream`, which cuts it into batches of the caller's batch size
    through `model.Rebatch`. The HTTP encoders and the Flight server's
-   `DoGet` therefore read batches of one shape. `DoGet` passes
+   `DoGet` therefore read batches of the same row count. `DoGet` passes
    `model.BatchSize`, because a Flight client cannot send a batch size.
    The dispatcher is `query.Run` in `internal/query`.
 
