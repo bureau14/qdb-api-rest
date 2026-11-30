@@ -205,6 +205,11 @@ func TestErrorRows(t *testing.T) {
 				"ATTACH "+quoteSQL("secret="+secret)+" AS sandbox_client (TYPE quasar)",
 			attachDenied, "Creating Quasar secrets is disabled through configuration")
 
+		addSandboxRow("query: sandbox memory limit", "SET memory_limit = '2 GiB'",
+			`memory_limit"" - the configuration has been locked`)
+		addSandboxRow("query: sandbox Quasar pool limit", "SET GLOBAL quasar_max_pool_size = 200",
+			`quasar_max_pool_size"" - the configuration has been locked`)
+
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
 		// the refusal as an invalid token. These rows run on the secure
