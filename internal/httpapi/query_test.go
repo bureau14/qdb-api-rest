@@ -221,8 +221,8 @@ func TestBatchSize(t *testing.T) {
 
 			// 2. read it three ways per case
 			for _, c := range cases {
-				// The params join the query string of each route, so the
-				// default case sends none.
+				// The reader's query string already holds the range, so a
+				// case's params follow an &.
 				amp := ""
 				if c.params != "" {
 					amp = "&"
