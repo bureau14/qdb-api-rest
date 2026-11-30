@@ -48,7 +48,7 @@ func concat(t *rapid.T, schema *arrow.Schema, batches []arrow.RecordBatch) arrow
 }
 
 // read reads the table as the user into one batch the caller owns, and
-// fails when a batch exceeds BatchSize. Each
+// fails when a batch exceeds o.BatchSize, which the caller sets. Each
 // batch is only lent by the sequence and is released when yield
 // returns, so it is retained here.
 func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
