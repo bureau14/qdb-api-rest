@@ -181,6 +181,12 @@ func TestErrorRows(t *testing.T) {
 			"file system operations are disabled by configuration")
 		addSandboxRow("query: sandbox file attach", "ATTACH "+quoteSQL(filepath.Join(sandboxDir, "sandbox-attach.duckdb"))+" AS sandbox_file",
 			"file system operations are disabled by configuration")
+		extensionPath := quoteSQL(filepath.Join(sandboxDir, "sandbox_fixture.duckdb_extension"))
+		// INSTALL uses DuckDB's extension directory even for a local source.
+		addSandboxRow("query: sandbox extension install", "INSTALL "+extensionPath,
+			"file system operations are disabled by configuration")
+		addSandboxRow("query: sandbox extension load", "LOAD "+extensionPath,
+			"Loading external extensions is disabled through configuration")
 
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
