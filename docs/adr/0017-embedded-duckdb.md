@@ -67,13 +67,14 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    directory and its size cap per instance, and the cap on live instances.
    After attaching the configured cluster, the server disables client
    access to the host filesystem and external databases. qdb-duck applies
-   that restriction to additional QuasarDB catalogs. The server also
-   disables automatic extension loading and installation and community
-   extensions.
+   that restriction to additional QuasarDB catalogs. Client SQL cannot
+   install or load external extensions. The server disables automatic
+   installation and loading. It also disables community extensions.
    It locks the configuration to enforce the operator's resource limits.
    The server supplies the spill directory as DuckDB's `temp_directory`
-   for engine scratch files. The same client filesystem policy applies to
-   the spill directory. REST and Flight use the same
+   for engine scratch files. The server keeps the directory outside the
+   filesystem allowlist because an entry would grant access from client SQL.
+   REST and Flight use the same
    policy through the per-user instance. If setup fails, the server closes
    the instance before returning an error.
 7. **qdb-duck's handle pool and the session budget.**
