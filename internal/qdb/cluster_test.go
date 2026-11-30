@@ -24,6 +24,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/bureau14/qdb-api-rest/internal/config"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest"
 )
 
@@ -67,7 +68,7 @@ func TestRejectedQueryReusesSession(t *testing.T) {
 		defer closeCluster(t, c)
 		u := userOf(spec)
 
-		err := c.Query(context.Background(), u, "NOT A QUERY", func(Batches) error { return nil })
+		err := c.Query(context.Background(), u, "NOT A QUERY", func(model.Batches) error { return nil })
 		if err == nil {
 			t.Fatal("want an error for a malformed query")
 		}
@@ -277,7 +278,7 @@ func TestIdleUserPoolEvicted(t *testing.T) {
 		defer closeCluster(t, c)
 		u := userOf(spec)
 
-		if err := c.Query(context.Background(), u, "SELECT 1", func(Batches) error { return nil }); err != nil {
+		if err := c.Query(context.Background(), u, "SELECT 1", func(model.Batches) error { return nil }); err != nil {
 			t.Fatalf("query: %v", err)
 		}
 		if s := c.Stats(); s.Users != 1 {

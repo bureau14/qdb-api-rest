@@ -14,6 +14,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 )
@@ -71,7 +72,7 @@ func Prefixed(q string) bool {
 
 // CountRows passes the batches through and adds the rows of each batch
 // the consumer pulls to n.
-func CountRows(b qdb.Batches, n *int64) qdb.Batches {
+func CountRows(b model.Batches, n *int64) model.Batches {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		for rec, err := range b {
 			// Count before yield, because the batch is released after it.
@@ -90,11 +91,11 @@ func CountRows(b qdb.Batches, n *int64) qdb.Batches {
 // duration in the query histogram under the context's plane and u. It
 // returns call's error unchanged. The outcome is ok on success, abandoned
 // when the ctx ended, cut when the sink failed, and error otherwise.
-func Logged(ctx context.Context, e observe.Engine, u qdb.User, call func(func(qdb.Batches) error) error, sink func(qdb.Batches) error, attrs ...slog.Attr) error {
+func Logged(ctx context.Context, e observe.Engine, u qdb.User, call func(func(model.Batches) error) error, sink func(model.Batches) error, attrs ...slog.Attr) error {
 	// The sink's error is kept apart from call's to tell cut from error.
 	var rows int64
 	var sinkErr error
-	wrapped := func(b qdb.Batches) error {
+	wrapped := func(b model.Batches) error {
 		sinkErr = sink(CountRows(b, &rows))
 		return sinkErr
 	}
@@ -136,7 +137,7 @@ func Logged(ctx context.Context, e observe.Engine, u qdb.User, call func(func(qd
 // sink. Every error but the sink's arrives before the sink runs, so a
 // caller can pick a status before writing. Each run logs its statement
 // at debug and one query line.
-func Run(ctx context.Context, u qdb.User, q string, sink func(qdb.Batches) error) error {
+func Run(ctx context.Context, u qdb.User, q string, sink func(model.Batches) error) error {
 	// Only the native engine is retried, once: nothing has been sent when
 	// its query completes.
 	text, duck := split(q)
@@ -146,11 +147,11 @@ func Run(ctx context.Context, u qdb.User, q string, sink func(qdb.Batches) error
 	observe.Logger(ctx).DebugContext(ctx, "query statement",
 		slog.String(observe.KeyStatement, text), slog.Int(observe.KeyStatementBytes, len(text)))
 	if duck {
-		return Logged(ctx, observe.EngineDuckDB, u, func(s func(qdb.Batches) error) error {
+		return Logged(ctx, observe.EngineDuckDB, u, func(s func(model.Batches) error) error {
 			return c.Duck(ctx, u, text, s)
 		}, sink)
 	}
-	return Logged(ctx, observe.EngineNative, u, func(s func(qdb.Batches) error) error {
+	return Logged(ctx, observe.EngineNative, u, func(s func(model.Batches) error) error {
 		return c.Query(ctx, u, text, s, qdb.WithReadRetry())
 	}, sink)
 }

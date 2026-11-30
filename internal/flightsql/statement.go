@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/bureau14/qdb-api-rest/internal/auth"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/olap"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
@@ -181,7 +182,7 @@ func (v *service) DoGet(t *flight.Ticket, stream flight.FlightService_DoGetServe
 	cs := &countingStream{FlightService_DoGetServer: stream}
 	var streamErr error
 	var rows int64
-	err = query.Run(ctx, u, string(ticket.GetStatementHandle()), func(batches qdb.Batches) error {
+	err = query.Run(ctx, u, string(ticket.GetStatementHandle()), func(batches model.Batches) error {
 		var w *flight.Writer
 		sent := false
 		for rec, err := range batches {

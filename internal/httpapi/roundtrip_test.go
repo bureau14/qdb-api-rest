@@ -40,6 +40,7 @@ import (
 
 	"github.com/bureau14/qdb-api-rest/internal/build"
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	qdbflight "github.com/bureau14/qdb-api-rest/internal/qdbtest/flight"
@@ -112,7 +113,7 @@ func (s server) drawnIngest(t *rapid.T, tables []table.Table, mode string) *http
 func (s server) checkRead(t *rapid.T, tbl table.Table) {
 	t.Helper()
 	start, end := tbl.Range()
-	err := s.c.Read(context.Background(), s.user, tbl.Name, qdb.ReadOptions{Start: start, End: end}, func(batches qdb.Batches) error {
+	err := s.c.Read(context.Background(), s.user, tbl.Name, qdb.ReadOptions{Start: start, End: end}, func(batches model.Batches) error {
 		for rec, err := range batches {
 			if err != nil {
 				return err
@@ -131,7 +132,7 @@ func (s server) checkRead(t *rapid.T, tbl table.Table) {
 // the bulk reader does (internal/AGENTS.md, the ingest).
 func (s server) checkQuery(t *rapid.T, tbl table.Table) {
 	t.Helper()
-	err := s.c.Query(context.Background(), s.user, tbl.Select(), func(seq qdb.Batches) error {
+	err := s.c.Query(context.Background(), s.user, tbl.Select(), func(seq model.Batches) error {
 		for rec, err := range seq {
 			if err != nil {
 				return err
@@ -202,7 +203,7 @@ func (s server) checkQueryFormats(t *rapid.T, tbl table.Table) {
 func (s server) directDuckDB(t *rapid.T, e encoding.Encoder, q string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	err := s.c.Duck(context.Background(), s.user, q, func(batches qdb.Batches) error {
+	err := s.c.Duck(context.Background(), s.user, q, func(batches model.Batches) error {
 		return e.EncodeStream(context.Background(), &buf, batches)
 	})
 	if err != nil {
@@ -217,7 +218,7 @@ func (s server) directDuckDB(t *rapid.T, e encoding.Encoder, q string) []byte {
 // one batch.
 func (s server) checkDuckDB(t *rapid.T, tbl table.Table) {
 	t.Helper()
-	err := s.c.Duck(context.Background(), s.user, tbl.SelectSQL(), func(batches qdb.Batches) error {
+	err := s.c.Duck(context.Background(), s.user, tbl.SelectSQL(), func(batches model.Batches) error {
 		for rec, err := range batches {
 			if err != nil {
 				return err

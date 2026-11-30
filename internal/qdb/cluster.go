@@ -479,7 +479,7 @@ func (c *Cluster) ObservedCall(ctx context.Context, u User, op Operation, f func
 // returns, so the receiver releases none. The caller owns the batch and
 // releases it after the sequence. A batch of no rows is yielded itself,
 // once, so the sequence is never empty.
-func slices(rec arrow.RecordBatch, n int64) Batches {
+func slices(rec arrow.RecordBatch, n int64) model.Batches {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		// An empty batch is yielded itself, because every receiver expects a
 		// batch and the Arrow encoder reads the first batch's schema.
@@ -508,7 +508,7 @@ func slices(rec arrow.RecordBatch, n int64) Batches {
 // with no result set yields one empty batch with no columns. Under
 // WithReadRetry the query is retried once, as Call retries a read. The
 // retry is safe because the query completes before the sink runs.
-func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(Batches) error, opts ...CallOption) error {
+func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(model.Batches) error, opts ...CallOption) error {
 	// The binding materializes the whole result in one fetch, so the
 	// session is needed only for that fetch, and the sink runs after Call
 	// has returned the session:
@@ -788,7 +788,7 @@ func (c *Cluster) withInstance(ctx context.Context, u User, f func(*olap.Instanc
 // (ErrCredentialsRefused), the attach (olap.ErrAttach, which
 // IsClusterUnavailable reports) or DuckDB itself. The sink's error is
 // returned unchanged.
-func (c *Cluster) Duck(ctx context.Context, u User, q string, sink func(Batches) error) error {
+func (c *Cluster) Duck(ctx context.Context, u User, q string, sink func(model.Batches) error) error {
 	return c.withInstance(ctx, u, func(in *olap.Instance) error {
 		return in.Query(ctx, q, sink)
 	})

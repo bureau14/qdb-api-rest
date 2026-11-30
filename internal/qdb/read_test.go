@@ -16,6 +16,7 @@ import (
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
@@ -53,7 +54,7 @@ func concat(t *rapid.T, schema *arrow.Schema, batches []arrow.RecordBatch) arrow
 func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
 	t.Helper()
 	var batches []arrow.RecordBatch
-	err := c.Read(context.Background(), u, name, o, func(seq qdb.Batches) error {
+	err := c.Read(context.Background(), u, name, o, func(seq model.Batches) error {
 		for rec, err := range seq {
 			if err != nil {
 				return err

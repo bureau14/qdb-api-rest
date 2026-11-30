@@ -6,6 +6,8 @@
 package model
 
 import (
+	"iter"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -24,6 +26,12 @@ type TableBatch struct {
 // For a table the cluster does not know, it returns the cluster's error
 // as is.
 type SchemaOf func(table string) (*arrow.Schema, error)
+
+// Batches is a result as the receiver sees it: a sequence of record
+// batches, each lent until yield returns and released by the sequence,
+// so the receiver releases none. An error element carries a nil batch
+// and is the last. The sequence is never empty.
+type Batches = iter.Seq2[arrow.RecordBatch, error]
 
 const (
 	// BatchSize is the rows per record batch of a result when the client

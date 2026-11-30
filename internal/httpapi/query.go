@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/query"
@@ -171,7 +172,7 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	//    never, so the handler retries nothing itself.
 	var streamErr error
 	var rows int64
-	err := query.Run(ctx, caller(r), string(q), func(batches qdb.Batches) error {
+	err := query.Run(ctx, caller(r), string(q), func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
 		return streamErr

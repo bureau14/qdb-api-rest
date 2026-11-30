@@ -13,6 +13,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/bureau14/qdb-api-rest/internal/config"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
@@ -97,7 +98,7 @@ func TestSplit(t *testing.T) {
 }
 
 // drain is a sink that pulls every batch.
-func drain(b qdb.Batches) error {
+func drain(b model.Batches) error {
 	for _, err := range b {
 		if err != nil {
 			return err
@@ -203,7 +204,7 @@ func TestQueryLines(t *testing.T) {
 			// 3. a table read: its attrs and no statement line
 			start, end := tbl.Range()
 			c = capture(rt, &log, func() {
-				err := Logged(ctx, observe.EngineBulkReader, f.User, func(sink func(qdb.Batches) error) error {
+				err := Logged(ctx, observe.EngineBulkReader, f.User, func(sink func(model.Batches) error) error {
 					return f.Cluster.Read(ctx, f.User, tbl.Name, qdb.ReadOptions{Start: start, End: end}, sink)
 				}, drain,
 					slog.String(observe.KeyTable, tbl.Name),
@@ -232,7 +233,7 @@ func TestQueryLines(t *testing.T) {
 			// 5. a sink that fails after one batch counts that batch alone
 			var pulled int
 			c = capture(rt, &log, func() {
-				err := Run(ctx, f.User, tbl.Select(), func(b qdb.Batches) error {
+				err := Run(ctx, f.User, tbl.Select(), func(b model.Batches) error {
 					for rec, err := range b {
 						if err != nil {
 							return err
@@ -252,7 +253,7 @@ func TestQueryLines(t *testing.T) {
 			left, leave := context.WithCancel(ctx)
 			defer leave()
 			c = capture(rt, &log, func() {
-				err := Run(left, f.User, tbl.Select(), func(qdb.Batches) error {
+				err := Run(left, f.User, tbl.Select(), func(model.Batches) error {
 					leave()
 					return left.Err()
 				})

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/query"
@@ -94,9 +95,9 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	var streamErr error
 	var rows int64
 	u := caller(r)
-	err = query.Logged(ctx, observe.EngineBulkReader, u, func(sink func(qdb.Batches) error) error {
+	err = query.Logged(ctx, observe.EngineBulkReader, u, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
-	}, func(batches qdb.Batches) error {
+	}, func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
 		// query.Logged keeps its own row count for the query line, so the
 		// sink counts the rows again for the row total.

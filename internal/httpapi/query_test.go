@@ -22,6 +22,7 @@ import (
 	"github.com/bureau14/qdb-api-rest/internal/config"
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
 	flightsrv "github.com/bureau14/qdb-api-rest/internal/flightsql"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	qdbflight "github.com/bureau14/qdb-api-rest/internal/qdbtest/flight"
@@ -113,7 +114,7 @@ func (s server) direct(t *rapid.T, e encoding.Encoder, q string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	// The ctx is the server's, because query.Run reads the cluster from it.
-	err := query.Run(s.ctx, s.user, q, func(batches qdb.Batches) error {
+	err := query.Run(s.ctx, s.user, q, func(batches model.Batches) error {
 		return e.EncodeStream(s.ctx, &buf, batches)
 	})
 	if err != nil {
