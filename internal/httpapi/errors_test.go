@@ -63,12 +63,12 @@ func sandboxReadPath(t *testing.T, dir string) string {
 // clusters. The DuckDB sandbox rows also check the policy denial in the
 // problem detail.
 func TestErrorRows(t *testing.T) {
-	// Both clusters use the same HTTP checks for ordinary requests and the
-	// sandbox denial cases.
+	// The test exercises the v2 handler through the same HTTP checks on
+	// both clusters.
 	//
-	//  1. The fixture creates tables for requests that need data.
-	//  2. Each sandbox request carries the denial it expects from DuckDB.
-	//  3. The runner submits independent requests and checks each problem body.
+	//  1. Some reader and ingest requests need real tables to reach the error they exercise.
+	//  2. A sandbox row requires a DuckDB denial reason because unrelated failures can also return 400.
+	//  3. One runner checks the HTTP problem shape for both groups of requests.
 
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		// 1. create the fixture tables
@@ -197,7 +197,6 @@ func TestErrorRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A fresh name prevents a secret collision from masking a policy denial.
 		secret := "sandbox_" + strings.ToLower(rand.Text())
 		const fileDenied = "file system operations are disabled by configuration"
 		const attachDenied = "Attaching Quasar databases is disabled through configuration"
@@ -208,7 +207,7 @@ func TestErrorRows(t *testing.T) {
 			// INSTALL uses DuckDB's extension directory even for a local source.
 			{"query: sandbox extension install", "INSTALL " + extensionPath, fileDenied},
 			{"query: sandbox extension load", "LOAD " + extensionPath, "Loading external extensions is disabled through configuration"},
-			// olap.Open creates qdb_rest for the initial cluster attach.
+			// qdb_rest belongs to the instance and names the secret used for the initial attach.
 			{"query: sandbox attach with bootstrap secret", "ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied},
 			// A policy refusal at secret creation stops the batch. If the engine
 			// accepts the secret, it must refuse the second catalog.
