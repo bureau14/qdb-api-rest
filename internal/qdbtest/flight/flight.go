@@ -128,7 +128,7 @@ func Concat(t table.T, schema *arrow.Schema, recs []arrow.RecordBatch) arrow.Rec
 // Execute runs a query over Flight, Execute then DoGet, and answers the
 // result joined into one batch the caller releases. A comparison then does
 // not depend on how the server cut the stream: the native engine sends
-// model.BatchRows rows per message and DuckDB one vector.
+// model.MaxBatchSize rows per message and DuckDB one vector.
 func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arrow.RecordBatch {
 	t.Helper()
 	schema, recs, err := ReadAll(t, cl, ctx, TicketOf(t, cl, ctx, q))

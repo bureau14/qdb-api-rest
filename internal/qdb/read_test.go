@@ -47,7 +47,7 @@ func concat(t *rapid.T, schema *arrow.Schema, batches []arrow.RecordBatch) arrow
 }
 
 // read reads the table as the user into one batch the caller owns, and
-// fails when a batch exceeds BatchRows. Each
+// fails when a batch exceeds BatchSize. Each
 // batch is only lent by the sequence and is released when yield
 // returns, so it is retained here.
 func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
@@ -58,8 +58,8 @@ func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions
 			if err != nil {
 				return err
 			}
-			if rec.NumRows() > int64(o.BatchRows) {
-				t.Fatalf("a batch of %d rows, at most %d requested", rec.NumRows(), o.BatchRows)
+			if rec.NumRows() > int64(o.BatchSize) {
+				t.Fatalf("a batch of %d rows, at most %d requested", rec.NumRows(), o.BatchSize)
 			}
 			rec.Retain()
 			batches = append(batches, rec)
@@ -98,7 +98,7 @@ func TestReadAnswersRowsWritten(t *testing.T) {
 			table.CreateAs(rt, f.Cluster, f.User, tbl)
 			// A batch size below the row count is what makes the read span
 			// fetches.
-			o := qdb.ReadOptions{BatchRows: rapid.IntRange(1, 16).Draw(rt, "batch rows")}
+			o := qdb.ReadOptions{BatchSize: rapid.IntRange(1, 16).Draw(rt, "batch size")}
 			whole := read(rt, f.Cluster, f.User, tbl.Name, o)
 			defer whole.Release()
 			all := []string{"$table", "$timestamp"}

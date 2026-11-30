@@ -46,7 +46,7 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 		}
 		// 2. a client that left is noticed at the batch boundary. The batch
 		//    goes out whole, because the producer already bounds it at
-		//    model.BatchRows rows (Cluster.Query and the bulk reader) or one
+		//    model.MaxBatchSize rows (Cluster.Query and the bulk reader) or one
 		//    vector (DuckDB). Slicing here was rejected, because the query
 		//    core slices, and the text encoders do not slice either. A batch
 		//    of no rows is not written, because the schema message already

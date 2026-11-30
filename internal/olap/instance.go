@@ -218,7 +218,7 @@ func attach(ctx context.Context, connector *duckdb.Connector, settings []string,
 
 // lent turns the reader's batches into a sequence, each batch lent until
 // yield returns. A batch is one DuckDB vector, which is smaller than
-// model.BatchRows and passes through unchanged. Setting model.BatchRows
+// model.MaxBatchSize and passes through unchanged. Setting model.MaxBatchSize
 // to the vector's size was rejected, because a native result would then
 // take 32 times the messages. The reader owns each batch until it reads
 // the next, so the receiver releases none. An error after the last batch

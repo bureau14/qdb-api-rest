@@ -501,7 +501,7 @@ func slices(rec arrow.RecordBatch, n int64) Batches {
 }
 
 // Query runs a native query as the user and hands the result to the sink
-// as a sequence of slices of at most model.BatchRows rows. The session is
+// as a sequence of slices of at most model.MaxBatchSize rows. The session is
 // back in its pool before the sink runs, so a slow receiver holds no
 // session. Every error other than the sink's own is returned before the
 // sink is called, and the sink's error is returned as is. A statement
@@ -541,7 +541,7 @@ func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(Batches
 	//    batches of one size and a Flight message stays under gRPC's
 	//    receive limit.
 	defer rec.Release()
-	return sink(slices(rec, model.BatchRows))
+	return sink(slices(rec, model.MaxBatchSize))
 }
 
 // Describe returns the Arrow schema of a native query's result, as the

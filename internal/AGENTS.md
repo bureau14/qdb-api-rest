@@ -42,7 +42,7 @@ decisions are in `docs/adr/`.
   route.
 - A query result outside `internal/qdb` is the Arrow record batch the
   binding builds through `qdb_query_arrow`, and nothing else.
-  `Cluster.Query` hands it to a sink as slices of `model.BatchRows` rows
+  `Cluster.Query` hands it to a sink as slices of `model.MaxBatchSize` rows
   (`qdb.Batches`), each retaining the batch, as `Cluster.Read` and
   `Cluster.Duck` hand out batches, so every result in the binary is read
   one way. The session is back in its pool before the sink runs, and the
@@ -54,7 +54,7 @@ decisions are in `docs/adr/`.
   set is one empty batch with no columns. The binding's row-major and
   columnar result paths are not called.
 - A table read is a sequence of such batches (`qdb.Batches`), one per
-  fetch of the bulk reader and `model.BatchRows` rows each, handed to a
+  fetch of the bulk reader and `model.BatchSize` rows each, handed to a
   sink while the session is held.
   `Cluster.Read` leases one session of the caller's pool for as long as
   the sink runs, and it is not retried. The sink borrows each batch

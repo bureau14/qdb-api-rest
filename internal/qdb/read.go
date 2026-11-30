@@ -18,11 +18,12 @@ import (
 // $table and $timestamp first. A named list reads those columns in that
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
-// before any fetch. A zero BatchRows means model.BatchRows.
+// before any fetch. BatchSize is the most rows one fetch returns, and
+// zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
 	Start, End time.Time
-	BatchRows  int
+	BatchSize  int
 }
 
 // readerOptions converts the options into the bulk reader's options for
@@ -33,7 +34,7 @@ func (o ReadOptions) readerOptions(name string) qdbapi.ReaderOptions {
 		WithTables([]string{name}).
 		WithColumns(o.Columns).
 		WithTimeRange(o.Start, o.End).
-		WithBatchSize(cmp.Or(o.BatchRows, model.BatchRows))
+		WithBatchSize(cmp.Or(o.BatchSize, model.BatchSize))
 }
 
 // ErrUnknownColumn is the read error for a column the table does not

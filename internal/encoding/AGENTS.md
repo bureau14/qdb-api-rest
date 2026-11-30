@@ -66,10 +66,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   refuses what a cast would take. A dictionary-encoded or null `$table`
   is `ErrInvalidRows`.
 - Every encoder checks the ctx once per batch, and a batch is at most
-  `model.BatchRows` rows, the binary's batch size. A per-row stride
+  `model.MaxBatchSize` rows, the binary's batch size. A per-row stride
   inside the row loops was rejected as a second expression of the batch
   size, and the cost accepted is one `ctx.Err` per DuckDB vector. The
-  decoders check it once per `model.BatchRows` rows of the body they
+  decoders check it once per `model.MaxBatchSize` rows of the body they
   read, because a body arrives in no batches.
 - The query and the table reader answer the binding's five types:
   `int64` (a count included), `float64`, `timestamp[ns]` without a zone,
@@ -91,7 +91,7 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
 - The Arrow encoder transmits the batch's schema as it is, field
   metadata included, and interprets no column type. The wire is the IPC
   streaming format in the record batches the producer hands it, which
-  `Cluster.Query` and the bulk reader bound at `model.BatchRows` rows and
+  `Cluster.Query` and the bulk reader bound at `model.MaxBatchSize` rows and
   DuckDB at one vector, without in-format buffer compression (HTTP
   `Accept-Encoding` compression is independent of it). A batch of no
   rows is not written, so a result of no rows is the schema and the

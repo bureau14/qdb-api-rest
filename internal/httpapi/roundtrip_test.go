@@ -311,7 +311,7 @@ func (s server) checkFlight(t *rapid.T, tbl table.Table, q string) {
 	ctx := qdbflight.Bearer(context.Background(), s.token)
 
 	// 1. the Flight result joined into one batch, because the native engine
-	//    sends model.BatchRows rows per message and DuckDB one vector
+	//    sends model.MaxBatchSize rows per message and DuckDB one vector
 	got := qdbflight.Execute(t, s.flight, ctx, q)
 	defer got.Release()
 

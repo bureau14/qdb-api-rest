@@ -25,12 +25,18 @@ type TableBatch struct {
 // as is.
 type SchemaOf func(table string) (*arrow.Schema, error)
 
-// BatchRows is the row count of every record batch the binary splits a
-// result into, so every consumer reads batches of one size. It sizes the
-// slices Cluster.Query hands out and the bulk reader's fetch, and a
-// decoder checks the ctx once per BatchRows rows. The value was not
-// measured.
-const BatchRows = 65536
+const (
+	// BatchSize is the rows per record batch of a result when the client
+	// names no batch size, and the smallest batch size a client may name.
+	// The value is DuckDB's default vector size, the batch a #sql result
+	// arrives in, and a table read holds one fetch of this many rows,
+	// which keeps the server's memory low.
+	BatchSize = 2048
+
+	// MaxBatchSize is the largest batch size a client may name. The value
+	// was not measured.
+	MaxBatchSize = 65536
+)
 
 // EmptyBatch returns a batch with the given schema and no rows. A reader
 // that would yield no batch yields this one instead, so every receiver
