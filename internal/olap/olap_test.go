@@ -84,7 +84,15 @@ func credentialsOf(t *testing.T, f cluster.Fixture) olap.Credentials {
 // TestInstancePolicy checks the policy settings visible to a client query
 // after the setup connection closes.
 func TestInstancePolicy(t *testing.T) {
+	// A client query opens a new connection after Open closes the setup
+	// connection. The settings have to hold on that new connection.
+	//
+	//  1. Open the instance and project each policy setting in one query.
+	//  2. Check the result shape and match each column with its setting.
+	//  3. Require one row across the whole result to catch missing or duplicate batches.
+
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		// 1. open the instance and project each setting
 		in := open(t, f, credentialsOf(t, f))
 		// INSTALL and LOAD can fail on external access alone. Check each
 		// policy setting directly.
@@ -102,18 +110,22 @@ func TestInstancePolicy(t *testing.T) {
 		for i, setting := range settings {
 			exprs[i] = "current_setting('" + setting.name + "')"
 		}
-		// Counting across batches also catches an omitted or duplicate result.
+		// 2. check the result shape and match each column
 		var rows int64
 		err := in.Query(t.Context(), "SELECT "+strings.Join(exprs, ", "), func(seq iter.Seq2[arrow.RecordBatch, error]) error {
 			for rec, err := range seq {
 				if err != nil {
 					return err
 				}
+				// SELECT has no FROM clause, so it produces one row with
+				// one column per current_setting expression.
 				if rec.NumRows() != 1 || rec.NumCols() != int64(len(settings)) {
 					t.Fatalf("settings result has %d rows and %d columns", rec.NumRows(), rec.NumCols())
 				}
 				rows += rec.NumRows()
 				for i, setting := range settings {
+					// The projection follows settings order. A null or a
+					// non-boolean value cannot confirm the configured flag.
 					col, ok := rec.Column(i).(*array.Boolean)
 					if !ok || col.IsNull(0) || col.Value(0) != setting.want {
 						t.Errorf("%s = %v, want %t", setting.name, rec.Column(i), setting.want)
@@ -122,6 +134,7 @@ func TestInstancePolicy(t *testing.T) {
 			}
 			return nil
 		})
+		// 3. require one row across the whole result
 		if err != nil || rows != 1 {
 			t.Fatalf("settings query returned %d rows, want 1: %v", rows, err)
 		}
