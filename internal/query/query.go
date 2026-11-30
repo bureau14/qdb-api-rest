@@ -98,8 +98,8 @@ func Stream(ctx context.Context, e observe.Engine, u qdb.User, batchSize int, ca
 	// The sink's error is kept apart from call's to tell cut from error.
 	var rows int64
 	var sinkErr error
-	// The rows are counted after the cut, so a receiver that stops early
-	// counts the rows of the batches it pulled.
+	// The rows are counted after the cut, so the query line of a receiver
+	// that stops early counts only the rows of the batches it pulled.
 	wrapped := func(b model.Batches) error {
 		sinkErr = sink(CountRows(model.Rebatch(b, batchSize, memory.DefaultAllocator), &rows))
 		return sinkErr
