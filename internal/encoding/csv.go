@@ -207,9 +207,8 @@ func (CSV) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[arro
 		if err != nil {
 			return err
 		}
-		// A client that left is noticed at the next batch. A per-row stride
-		// was rejected, because a batch has at most model.BatchRows rows and
-		// the stride would notice it no sooner.
+		// A client that left is noticed at the next batch
+		// (internal/encoding/AGENTS.md says why not per row).
 		if err := ctx.Err(); err != nil {
 			return err
 		}

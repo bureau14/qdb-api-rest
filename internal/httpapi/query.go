@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/query"
@@ -135,43 +136,53 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 }
 
 // handleQuery runs the body through query.Run as the bearer's user and
-// streams the result in the negotiated format. A #sql body runs on
-// DuckDB, and any other body on the native engine. The status is decided
-// before the first byte.
+// streams the result in the negotiated format, in batches of at most the
+// request's batch size. A #sql body runs on DuckDB, and any other body
+// runs on the native engine. The status is decided before the first byte.
 func handleQuery(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx := r.Context()
 	// The encoder streams inside the sink, and every error of the run
 	// arrives before the sink runs, so the status is decided before the
-	// first byte. A stream failure and a run failure answer differently:
+	// first byte.
 	//
-	//  1. read the body as query text;
-	//  2. run the query through query.Run, with the encoder streaming
-	//     inside the sink through counters of bytes and rows that feed the
-	//     metrics;
-	//  3. a stream failure is 500 while no byte has gone out, which is
-	//     where a column type no encoder writes lands. After the first
-	//     byte the stream is cut and the failure is only logged;
-	//  4. a run failure arrives before any byte. An engine error is the
-	//     caller's 400, and writeClusterError maps the rest.
+	// 1. It reads the request: the Content-Type, the batch size and the
+	//    body as query text.
+	// 2. It runs the query through query.Run with the batch size, and the
+	//    encoder streams inside the sink through counters of bytes and rows
+	//    that feed the metrics.
+	// 3. A stream failure is 500 while no byte has gone out, which is where
+	//    a column type no encoder writes lands. After the first byte the
+	//    stream is cut and the failure is only logged.
+	// 4. A run failure arrives before any byte. An engine error is the
+	//    caller's 400, and writeClusterError maps the rest.
 
-	// 1. the body. A non-text body gets a clear 415 instead of an engine's
-	//    parse error. The body is capped and read whole.
+	// 1. the request
+	// A non-text body gets a clear 415 instead of an engine's parse error.
 	if !isQueryText(r.Header.Get("Content-Type")) {
 		writeProblem(w, http.StatusUnsupportedMediaType, "Content-Type must be text/plain or application/sql")
 		return
 	}
+	// The batch size is read before the body, so a bad parameter costs no
+	// body read.
+	n, err := parseBatchSize(r.URL.Query())
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// The body is capped and read whole.
 	q, ok := readBody(w, r)
 	if !ok {
 		return
 	}
 	enc := negotiate(r.Header.Get("Accept"))
 	cw := newCountingWriter(ctx, w, enc, start)
-	// 2. the query. query.Run retries the native engine once and DuckDB
-	//    never, so the handler retries nothing itself.
+	// 2. the query
+	// query.Run retries a native query once and never retries a DuckDB
+	// query, so the handler retries nothing itself.
 	var streamErr error
 	var rows int64
-	err := query.Run(ctx, caller(r), string(q), func(batches qdb.Batches) error {
+	err = query.Run(ctx, caller(r), string(q), n, func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
 		return streamErr
@@ -190,9 +201,10 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 		default:
 			observe.Logger(ctx).WarnContext(ctx, "response cut mid-stream", slog.Int64("bytes", cw.n), observe.Err(streamErr))
 		}
-	// 4. the run failed. writeClusterError maps the instance cap, a refused
-	//    credential, an open breaker and an unreachable cluster, and any
-	//    other engine error is 400.
+	// 4. the run failed
+	// writeClusterError maps the instance cap, a refused credential, an
+	// open breaker and an unreachable cluster, and any other engine error
+	// is 400.
 	case err != nil:
 		writeClusterError(ctx, w, err, http.StatusBadRequest)
 	}

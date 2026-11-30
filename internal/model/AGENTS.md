@@ -16,6 +16,10 @@ Scope: the neutral table representation. Package-wide Go rules:
   neither. A type that needs the binding stays in `internal/qdb`, and a
   type that needs a format stays in `internal/encoding`.
 - The type states its ownership: who releases a batch, and when.
-- `BatchRows` is the one batch size of the binary. It lives here because
-  `internal/qdb` produces batches of it and `internal/encoding` paces
-  itself by it, and neither imports the other.
+- `BatchSize` is the default and the smallest batch size a client may
+  name, and `MaxBatchSize` is the largest.
+- Every result is a `Batches`, a sequence of lent record batches that is
+  never empty. Its doc comment holds the lending rules.
+- `Rebatch` cuts the batches of any `Batches` that are above n rows into
+  zero-copy slices. It lives here because it is pure Arrow and
+  `internal/query` calls it on results of `internal/qdb`.

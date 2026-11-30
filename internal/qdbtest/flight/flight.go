@@ -17,7 +17,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/flight/flightsql"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
@@ -88,47 +87,9 @@ func Release(recs []arrow.RecordBatch) {
 	}
 }
 
-// Concat joins batches of one schema into one batch the caller releases.
-// No batches join into an empty batch of the schema.
-func Concat(t table.T, schema *arrow.Schema, recs []arrow.RecordBatch) arrow.RecordBatch {
-	t.Helper()
-	cols := make([]arrow.Array, schema.NumFields())
-	rows := int64(0)
-	// One column at a time: the column's slice of every batch is joined
-	// into one array, because Concatenate joins arrays, not batches.
-	for i := range cols {
-		parts := make([]arrow.Array, len(recs))
-		for n, r := range recs {
-			parts[n] = r.Column(i)
-		}
-		// An empty array of the field's type, because Concatenate needs at
-		// least one input.
-		if len(parts) == 0 {
-			cols[i] = array.MakeArrayOfNull(memory.DefaultAllocator, schema.Field(i).Type, 0)
-			continue
-		}
-		col, err := array.Concatenate(parts, memory.DefaultAllocator)
-		if err != nil {
-			t.Fatalf("concat: %v", err)
-		}
-		cols[i] = col
-		// Every column has the same length, so the last one read is the
-		// batch's row count.
-		rows = int64(col.Len())
-	}
-	// The batch retains the columns, so the arrays built here are released
-	// and the batch is the one reference left.
-	rec := array.NewRecordBatch(schema, cols, rows)
-	for _, c := range cols {
-		c.Release()
-	}
-	return rec
-}
-
 // Execute runs a query over Flight, Execute then DoGet, and answers the
-// result joined into one batch the caller releases. A comparison then does
-// not depend on how the server cut the stream: the native engine sends
-// model.BatchRows rows per message and DuckDB one vector.
+// result joined into one batch the caller releases, so a comparison does
+// not depend on where the server cut the stream.
 func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arrow.RecordBatch {
 	t.Helper()
 	schema, recs, err := ReadAll(t, cl, ctx, TicketOf(t, cl, ctx, q))
@@ -136,7 +97,7 @@ func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arr
 		t.Fatalf("DoGet %s: %v", q, err)
 	}
 	defer Release(recs)
-	return Concat(t, schema, recs)
+	return table.Concat(t, schema, recs)
 }
 
 // Prepare prepares a query, answers the prepare's dataset schema and the
@@ -177,7 +138,7 @@ func Prepare(t table.T, cl *flightsql.Client, ctx context.Context, q string) (*a
 		t.Fatalf("DoGet prepared %s: %v", q, err)
 	}
 	defer Release(recs)
-	return ps.DatasetSchema(), Concat(t, schema, recs)
+	return ps.DatasetSchema(), table.Concat(t, schema, recs)
 }
 
 // FromIPC reads an Arrow IPC stream into one batch the caller releases,
@@ -205,7 +166,7 @@ func FromIPC(t table.T, r io.Reader) arrow.RecordBatch {
 	}
 	// One batch, as Execute answers, joined before the retained ones go.
 	defer Release(recs)
-	return Concat(t, rdr.Schema(), recs)
+	return table.Concat(t, rdr.Schema(), recs)
 }
 
 // Same reports whether got and want carry equal schemas and equal

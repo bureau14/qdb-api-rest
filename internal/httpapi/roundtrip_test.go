@@ -40,6 +40,7 @@ import (
 
 	"github.com/bureau14/qdb-api-rest/internal/build"
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	qdbflight "github.com/bureau14/qdb-api-rest/internal/qdbtest/flight"
@@ -112,7 +113,7 @@ func (s server) drawnIngest(t *rapid.T, tables []table.Table, mode string) *http
 func (s server) checkRead(t *rapid.T, tbl table.Table) {
 	t.Helper()
 	start, end := tbl.Range()
-	err := s.c.Read(context.Background(), s.user, tbl.Name, qdb.ReadOptions{Start: start, End: end}, func(batches qdb.Batches) error {
+	err := s.c.Read(context.Background(), s.user, tbl.Name, qdb.ReadOptions{Start: start, End: end}, func(batches model.Batches) error {
 		for rec, err := range batches {
 			if err != nil {
 				return err
@@ -131,7 +132,7 @@ func (s server) checkRead(t *rapid.T, tbl table.Table) {
 // the bulk reader does (internal/AGENTS.md, the ingest).
 func (s server) checkQuery(t *rapid.T, tbl table.Table) {
 	t.Helper()
-	err := s.c.Query(context.Background(), s.user, tbl.Select(), func(seq qdb.Batches) error {
+	err := s.c.Query(context.Background(), s.user, tbl.Select(), func(seq model.Batches) error {
 		for rec, err := range seq {
 			if err != nil {
 				return err
@@ -202,7 +203,7 @@ func (s server) checkQueryFormats(t *rapid.T, tbl table.Table) {
 func (s server) directDuckDB(t *rapid.T, e encoding.Encoder, q string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	err := s.c.Duck(context.Background(), s.user, q, func(batches qdb.Batches) error {
+	err := s.c.Duck(context.Background(), s.user, q, func(batches model.Batches) error {
 		return e.EncodeStream(context.Background(), &buf, batches)
 	})
 	if err != nil {
@@ -217,7 +218,7 @@ func (s server) directDuckDB(t *rapid.T, e encoding.Encoder, q string) []byte {
 // one batch.
 func (s server) checkDuckDB(t *rapid.T, tbl table.Table) {
 	t.Helper()
-	err := s.c.Duck(context.Background(), s.user, tbl.SelectSQL(), func(batches qdb.Batches) error {
+	err := s.c.Duck(context.Background(), s.user, tbl.SelectSQL(), func(batches model.Batches) error {
 		for rec, err := range batches {
 			if err != nil {
 				return err
@@ -293,25 +294,24 @@ func (s server) checkDuckDBFormats(t *rapid.T, tbl table.Table) {
 // table (ADR-0018, Decision 14).
 func (s server) checkFlight(t *rapid.T, tbl table.Table, q string) {
 	t.Helper()
-	// The Flight result is checked against two oracles in a fixed order,
-	// under the HTTP token:
-	//
-	//  1. the Flight result joined into one batch, because the engines cut
-	//     the stream differently;
-	//  2. the rows generated, column by column by name;
-	//  3. the Arrow body of POST /api/v2/query for the same query, read
-	//     into one batch and compared by array equality. Every text format
-	//     is already proven equal to the encoder over these batches, so
-	//     this comparison makes Flight equal to every HTTP format.
-	//
-	// The Flight bearer is the refreshed HTTP access token, because one
-	// token opens both planes (docs/brief.md, Authentication), and the
-	// round trip proves that. A Flight Handshake per iteration was
+	// The test checks the Flight result against two oracles, under the
+	// HTTP token. The Flight bearer is the refreshed HTTP access token,
+	// because one token opens both planes (docs/brief.md, Authentication),
+	// and the round trip proves that. A Flight Handshake per iteration was
 	// rejected, because TestHandshake already proves the handshake.
+	//
+	// 1. It joins the Flight result into one batch, so the comparison does
+	//    not depend on where the server cut the stream.
+	// 2. It compares the batch with the rows generated, column by column
+	//    by name.
+	// 3. It compares the batch by array equality with the Arrow body of
+	//    POST /api/v2/query for the same query, read into one batch. The
+	//    round trip already checks each text format against the encoder
+	//    run over the direct oracle's batches, so this comparison makes
+	//    Flight equal to every HTTP format.
 	ctx := qdbflight.Bearer(context.Background(), s.token)
 
-	// 1. the Flight result joined into one batch, because the native engine
-	//    sends model.BatchRows rows per message and DuckDB one vector
+	// 1. the Flight result joined into one batch
 	got := qdbflight.Execute(t, s.flight, ctx, q)
 	defer got.Release()
 

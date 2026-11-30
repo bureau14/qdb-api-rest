@@ -31,6 +31,7 @@ import (
 
 	"github.com/bureau14/qdb-api-rest/internal/auth"
 	"github.com/bureau14/qdb-api-rest/internal/config"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest"
@@ -129,7 +130,7 @@ func duck(t table.T, c *qdb.Cluster, u qdb.User, q string) arrow.RecordBatch {
 	t.Helper()
 	var schema *arrow.Schema
 	var recs []arrow.RecordBatch
-	err := c.Duck(context.Background(), u, q, func(batches qdb.Batches) error {
+	err := c.Duck(context.Background(), u, q, func(batches model.Batches) error {
 		for rec, err := range batches {
 			if err != nil {
 				return err
@@ -145,7 +146,7 @@ func duck(t table.T, c *qdb.Cluster, u qdb.User, q string) arrow.RecordBatch {
 		t.Fatalf("duckdb %s: %v", q, err)
 	}
 	defer qdbflight.Release(recs)
-	return qdbflight.Concat(t, schema, recs)
+	return table.Concat(t, schema, recs)
 }
 
 // engine adds the engine header to the context the client sends, as a
@@ -522,7 +523,7 @@ func catalogRows(t *testing.T, cl *flightsql.Client, ctx context.Context) func(*
 			t.Fatalf("DoGet: %v", err)
 		}
 		defer qdbflight.Release(recs)
-		return qdbflight.Concat(t, schema, recs)
+		return table.Concat(t, schema, recs)
 	}
 }
 

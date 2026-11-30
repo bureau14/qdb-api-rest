@@ -79,6 +79,12 @@ func TestErrorRows(t *testing.T) {
 			"query: json body":     {http.MethodPost, "/api/v2/query", `{"query":"SELECT 1"}`, jsonBody, http.StatusUnsupportedMediaType, ""},
 			"query: no token":      {http.MethodPost, "/api/v2/query", "SELECT 1", nil, http.StatusUnauthorized, "Bearer"},
 			"query: bad token":     {http.MethodPost, "/api/v2/query", "SELECT 1", map[string]string{"Authorization": "Bearer nope"}, http.StatusUnauthorized, `Bearer error="invalid_token"`},
+			// the batch size, a whole number from model.BatchSize to
+			// model.MaxBatchSize
+			"query: batch_size empty":     {http.MethodPost, "/api/v2/query?batch_size=", "SELECT 1", bearer, http.StatusBadRequest, ""},
+			"query: batch_size not whole": {http.MethodPost, "/api/v2/query?batch_size=4096.5", "SELECT 1", bearer, http.StatusBadRequest, ""},
+			"query: batch_size too small": {http.MethodPost, "/api/v2/query?batch_size=2047", "SELECT 1", bearer, http.StatusBadRequest, ""},
+			"query: batch_size too large": {http.MethodPost, "/api/v2/query?batch_size=65537", "SELECT 1", bearer, http.StatusBadRequest, ""},
 			// the query on DuckDB. DuckDB's error arrives before the sink and is
 			// 400. A list is a type no text encoder writes, so it is 500 before
 			// the first byte. #sqlx is not the prefix, so the native engine
@@ -120,12 +126,14 @@ func TestErrorRows(t *testing.T) {
 			"node: no token":     {http.MethodGet, clusterPath + "/nodes/127.0.0.1:2836", "", nil, http.StatusUnauthorized, "Bearer"},
 			"node: no such node": {http.MethodGet, clusterPath + "/nodes/127.0.0.1:1", "", bearer, http.StatusNotFound, ""},
 			// the reader
-			"read: no token":         {http.MethodGet, read(a.Name, ""), "", nil, http.StatusUnauthorized, "Bearer"},
-			"read: no such table":    {http.MethodGet, read("qdbtest_read_none", ""), "", bearer, http.StatusNotFound, ""},
-			"read: unparsable start": {http.MethodGet, read(a.Name, "start=yesterday&end=2020-01-02T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
-			"read: start alone":      {http.MethodGet, read(a.Name, "start=2020-01-01T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
-			"read: end not after":    {http.MethodGet, read(a.Name, "start=2020-01-02T00:00:00Z&end=2020-01-01T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
-			"read: unknown column":   {http.MethodGet, read(a.Name, "columns=nope"), "", bearer, http.StatusBadRequest, ""},
+			"read: no token":             {http.MethodGet, read(a.Name, ""), "", nil, http.StatusUnauthorized, "Bearer"},
+			"read: no such table":        {http.MethodGet, read("qdbtest_read_none", ""), "", bearer, http.StatusNotFound, ""},
+			"read: unparsable start":     {http.MethodGet, read(a.Name, "start=yesterday&end=2020-01-02T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
+			"read: start alone":          {http.MethodGet, read(a.Name, "start=2020-01-01T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
+			"read: end not after":        {http.MethodGet, read(a.Name, "start=2020-01-02T00:00:00Z&end=2020-01-01T00:00:00Z"), "", bearer, http.StatusBadRequest, ""},
+			"read: unknown column":       {http.MethodGet, read(a.Name, "columns=nope"), "", bearer, http.StatusBadRequest, ""},
+			"read: batch_size too small": {http.MethodGet, read(a.Name, "batch_size=2047"), "", bearer, http.StatusBadRequest, ""},
+			"read: batch_size too large": {http.MethodGet, read(a.Name, "batch_size=65537"), "", bearer, http.StatusBadRequest, ""},
 			// the ingest
 			"ingest: no token":                 {http.MethodPost, ingest(""), csvHeader, map[string]string{"Content-Type": encoding.CSVContentType}, http.StatusUnauthorized, "Bearer"},
 			"ingest: text body":                {http.MethodPost, ingest(""), csvHeader, withHeader(csvBody, "Content-Type", "text/plain"), http.StatusUnsupportedMediaType, ""},

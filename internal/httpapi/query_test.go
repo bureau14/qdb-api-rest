@@ -10,11 +10,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow/flight/flightsql"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/bureau14/qdb-api-rest/internal/config"
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
 	flightsrv "github.com/bureau14/qdb-api-rest/internal/flightsql"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	qdbflight "github.com/bureau14/qdb-api-rest/internal/qdbtest/flight"
@@ -113,7 +116,7 @@ func (s server) direct(t *rapid.T, e encoding.Encoder, q string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	// The ctx is the server's, because query.Run reads the cluster from it.
-	err := query.Run(s.ctx, s.user, q, func(batches qdb.Batches) error {
+	err := query.Run(s.ctx, s.user, q, model.BatchSize, func(batches model.Batches) error {
 		return e.EncodeStream(s.ctx, &buf, batches)
 	})
 	if err != nil {
@@ -155,6 +158,98 @@ func TestQueryCompressed(t *testing.T) {
 				}
 				if !bytes.Equal(decompress(rt, c, resp.Body.Bytes()), want) {
 					rt.Fatalf("%s: body differs from the encoder's own bytes", c)
+				}
+			}
+		})
+	})
+}
+
+// batchSizes returns the row count of each record batch of an Arrow IPC
+// body.
+func batchSizes(t *rapid.T, body *bytes.Buffer) []int64 {
+	t.Helper()
+	rdr, err := ipc.NewReader(body)
+	if err != nil {
+		t.Fatalf("arrow stream: %v", err)
+	}
+	defer rdr.Release()
+	var sizes []int64
+	for rdr.Next() {
+		sizes = append(sizes, rdr.RecordBatch().NumRows())
+	}
+	if rdr.Err() != nil {
+		t.Fatalf("arrow stream: %v", rdr.Err())
+	}
+	return sizes
+}
+
+// TestBatchSize: on each cluster, the native query, the #sql query and the
+// table reader answer an Arrow stream whose batches have at most the
+// requested batch size, or model.BatchSize without the parameter, and hold
+// every row of the table.
+func TestBatchSize(t *testing.T) {
+	// The native engine hands over its result as one batch, so its cut is
+	// known in advance, and each case lists it as a literal.
+	//
+	// 1. It creates a table of a drawn schema with 7000 rows, more than
+	//    three batches of the default size, and removes it on cleanup.
+	// 2. For each case, it reads the table with the native query, the #sql
+	//    query and the table reader, asking for Arrow.
+	// 3. It checks that no batch of a body is above the case's batch size
+	//    and that the batches hold the 7000 rows. The native body has the
+	//    cut the case lists.
+	const rows = 7000
+	cases := []struct {
+		name, params string
+		n            int64
+		native       []int64
+	}{
+		// No parameter means model.BatchSize.
+		{"default", "", 2048, []int64{2048, 2048, 2048, 856}},
+		{"3000", "batch_size=3000", 3000, []int64{3000, 3000, 1000}},
+		// The two ends of the range are accepted. The upper end shows only
+		// that, because 7000 rows fit in one batch of it.
+		{"smallest", "batch_size=2048", 2048, []int64{2048, 2048, 2048, 856}},
+		{"largest", "batch_size=65536", 65536, []int64{7000}},
+	}
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		s := newServer(t, f)
+		headers := map[string]string{"Authorization": "Bearer " + s.token, "Accept": encoding.ArrowContentType}
+		rapid.Check(t, func(rt *rapid.T) {
+			// 1. create the table
+			tbl := table.GenerateRows(rt, table.GenerateSchema(rt), rows)
+			table.CreateAs(rt, s.c, s.user, tbl)
+
+			// 2. read it three ways per case
+			for _, c := range cases {
+				// The reader's query string already holds the range, so a
+				// case's params follow an &.
+				amp := ""
+				if c.params != "" {
+					amp = "&"
+				}
+				// The reader gets the table's span, as every read of a generated
+				// table does (internal/AGENTS.md, Tests), and a query needs no
+				// range.
+				routes := map[string]*httptest.ResponseRecorder{
+					"native": s.post("/api/v2/query?"+c.params, tbl.Select(), headers),
+					"#sql":   s.post("/api/v2/query?"+c.params, "#sql "+tbl.SelectSQL(), headers),
+					"reader": s.readTable(tbl.Name, rangeParams(tbl)+amp+c.params, headers),
+				}
+				for route, resp := range routes {
+					if resp.Code != http.StatusOK {
+						rt.Fatalf("%s %s: status %d: %s", c.name, route, resp.Code, resp.Body.String())
+					}
+
+					// 3. check the batch sizes
+					got := batchSizes(rt, resp.Body)
+					sum := int64(0)
+					for _, b := range got {
+						sum += b
+					}
+					if slices.Max(got) > c.n || sum != rows || (route == "native" && !slices.Equal(got, c.native)) {
+						rt.Fatalf("%s %s: batches of %v rows", c.name, route, got)
+					}
 				}
 			}
 		})

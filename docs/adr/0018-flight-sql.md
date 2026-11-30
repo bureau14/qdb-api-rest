@@ -65,11 +65,12 @@ schema of a query it has not run (owner, 2026-10-24).
    strips it and calls the native query or the DuckDB query for the
    caller's user, answering the `Batches` iterator either way. It lives
    above `internal/qdb` and `internal/olap`, and `httpapi` and
-   `flightsql` both call it. `Cluster.Query` hands its result to the
-   sink as batches of the one batch size, as the bulk reader and DuckDB
-   do, so every consumer, the HTTP encoders and the Flight server's
-   `DoGet`, reads batches of one shape. The dispatcher is `query.Run`
-   in `internal/query`.
+   `flightsql` both call it. `query.Run` hands every result to
+   `query.Stream`, which cuts any batch above the caller's batch size
+   through `model.Rebatch`. The HTTP encoders and the Flight server's
+   `DoGet` therefore read batches of the same bound. `DoGet` passes
+   `model.BatchSize`, because a Flight client cannot send a batch size.
+   The dispatcher is `query.Run` in `internal/query`.
 
 ### Authentication
 

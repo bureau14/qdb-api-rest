@@ -11,11 +11,10 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
@@ -23,43 +22,20 @@ import (
 
 func init() { qdbapi.SetLogger(&qdbapi.NilLogger{}) }
 
-// concat joins the batches column by column into one batch the caller
-// owns.
-func concat(t *rapid.T, schema *arrow.Schema, batches []arrow.RecordBatch) arrow.RecordBatch {
-	t.Helper()
-	cols := make([]arrow.Array, schema.NumFields())
-	rows := int64(0)
-	for i := range cols {
-		parts := make([]arrow.Array, len(batches))
-		for j, b := range batches {
-			parts[j] = b.Column(i)
-		}
-		var err error
-		if cols[i], err = array.Concatenate(parts, memory.DefaultAllocator); err != nil {
-			t.Fatalf("concatenate column %d: %v", i, err)
-		}
-		defer cols[i].Release()
-	}
-	for _, b := range batches {
-		rows += b.NumRows()
-	}
-	return array.NewRecordBatch(schema, cols, rows)
-}
-
 // read reads the table as the user into one batch the caller owns, and
-// fails when a batch exceeds BatchRows. Each
+// fails when a batch exceeds o.BatchSize, which the caller sets. Each
 // batch is only lent by the sequence and is released when yield
 // returns, so it is retained here.
 func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
 	t.Helper()
 	var batches []arrow.RecordBatch
-	err := c.Read(context.Background(), u, name, o, func(seq qdb.Batches) error {
+	err := c.Read(context.Background(), u, name, o, func(seq model.Batches) error {
 		for rec, err := range seq {
 			if err != nil {
 				return err
 			}
-			if rec.NumRows() > int64(o.BatchRows) {
-				t.Fatalf("a batch of %d rows, at most %d requested", rec.NumRows(), o.BatchRows)
+			if rec.NumRows() > int64(o.BatchSize) {
+				t.Fatalf("a batch of %d rows, at most %d requested", rec.NumRows(), o.BatchSize)
 			}
 			rec.Retain()
 			batches = append(batches, rec)
@@ -75,7 +51,7 @@ func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions
 		}
 	}()
 	// An empty table is one schema-only batch, so there is always a schema.
-	return concat(t, batches[0].Schema(), batches)
+	return table.Concat(t, batches[0].Schema(), batches)
 }
 
 // names returns the batch's column names, in order.
@@ -98,7 +74,7 @@ func TestReadAnswersRowsWritten(t *testing.T) {
 			table.CreateAs(rt, f.Cluster, f.User, tbl)
 			// A batch size below the row count is what makes the read span
 			// fetches.
-			o := qdb.ReadOptions{BatchRows: rapid.IntRange(1, 16).Draw(rt, "batch rows")}
+			o := qdb.ReadOptions{BatchSize: rapid.IntRange(1, 16).Draw(rt, "batch size")}
 			whole := read(rt, f.Cluster, f.User, tbl.Name, o)
 			defer whole.Release()
 			all := []string{"$table", "$timestamp"}

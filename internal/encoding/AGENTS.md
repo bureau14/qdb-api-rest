@@ -65,12 +65,13 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   reader's type for that name. There is no cast, because the binding
   refuses what a cast would take. A dictionary-encoded or null `$table`
   is `ErrInvalidRows`.
-- Every encoder checks the ctx once per batch, and a batch is at most
-  `model.BatchRows` rows, the binary's batch size. A per-row stride
-  inside the row loops was rejected as a second expression of the batch
-  size, and the cost accepted is one `ctx.Err` per DuckDB vector. The
-  decoders check it once per `model.BatchRows` rows of the body they
-  read, because a body arrives in no batches.
+- Every encoder checks the ctx once per batch. A batch the server sends
+  is at most `model.MaxBatchSize` rows, because `query.Stream` rebatches
+  every result before it reaches an encoder. A ctx check every
+  `model.MaxBatchSize` rows inside the row loops was rejected, because
+  it would never fire before the next batch. The decoders check it once
+  per `model.MaxBatchSize` rows of the body they read, because a body
+  arrives in no batches.
 - The query and the table reader answer the binding's five types:
   `int64` (a count included), `float64`, `timestamp[ns]` without a zone,
   and `utf8` and `binary` carrying `max_width` field metadata. The sql
@@ -90,10 +91,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
 
 - The Arrow encoder transmits the batch's schema as it is, field
   metadata included, and interprets no column type. The wire is the IPC
-  streaming format in the record batches the producer hands it, which
-  `Cluster.Query` and the bulk reader bound at `model.BatchRows` rows and
-  DuckDB at one vector, without in-format buffer compression (HTTP
-  `Accept-Encoding` compression is independent of it). A batch of no
+  streaming format without in-format buffer compression (HTTP
+  `Accept-Encoding` compression is independent of it).
+  `model.Rebatch` bounds the record batches at the request's batch size
+  before they reach the encoder. A batch of no
   rows is not written, so a result of no rows is the schema and the
   marker alone, which is a complete stream. A stream of batches opens on
   the first batch's schema.

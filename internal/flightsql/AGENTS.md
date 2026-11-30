@@ -82,9 +82,8 @@ Each rule below names the function whose comments carry its reason.
   started. A ticket of several `#sql` statements streams the last
   statement's result, because the run does not describe (ADR-0018,
   Decision 12).
-- A batch on the Flight wire is the producer's batch: `model.BatchRows`
-  rows from the native engine and the bulk reader, one vector from
-  DuckDB, so one message stays under gRPC's receive limit.
+- A batch on the Flight wire has at most `model.BatchSize` rows, because
+  `DoGet` passes the default batch size to `query.Run`.
 - The codes of a running query (ADR-0018, Decision 13) are `statusOf`'s,
   which the login shares: the engine's error is INVALID_ARGUMENT with
   its message, an open breaker and a full instance cap are UNAVAILABLE

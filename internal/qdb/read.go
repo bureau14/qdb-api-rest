@@ -18,11 +18,12 @@ import (
 // $table and $timestamp first. A named list reads those columns in that
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
-// before any fetch. A zero BatchRows means model.BatchRows.
+// before any fetch. BatchSize is the most rows one fetch returns, and
+// zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
 	Start, End time.Time
-	BatchRows  int
+	BatchSize  int
 }
 
 // readerOptions converts the options into the bulk reader's options for
@@ -33,7 +34,7 @@ func (o ReadOptions) readerOptions(name string) qdbapi.ReaderOptions {
 		WithTables([]string{name}).
 		WithColumns(o.Columns).
 		WithTimeRange(o.Start, o.End).
-		WithBatchSize(cmp.Or(o.BatchRows, model.BatchRows))
+		WithBatchSize(cmp.Or(o.BatchSize, model.BatchSize))
 }
 
 // ErrUnknownColumn is the read error for a column the table does not
@@ -88,16 +89,10 @@ func schemaOf(cols []qdbapi.TsColumnInfo, o ReadOptions) (*arrow.Schema, error) 
 	return arrow.NewSchema(picked, nil), nil
 }
 
-// Batches is a result as the receiver sees it: a sequence of record
-// batches, each lent until yield returns and released by the sequence,
-// so the receiver releases none. An error element carries a nil batch
-// and is the last. The sequence is never empty.
-type Batches = iter.Seq2[arrow.RecordBatch, error]
-
-// lent turns the batches the reader owns into the lent Batches. The
+// lent turns the batches the reader owns into the lent model.Batches. The
 // schema is the reader's, and it shapes the empty batch that an empty
 // table yields.
-func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) Batches {
+func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) model.Batches {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		// The binding hands out one owned reference per batch and wants it
 		// released exactly once. Releasing after yield returns, whether the
@@ -129,7 +124,7 @@ func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) Batch
 // the sink, one per fetch. The next batch is fetched only when yield
 // returns. An error before the sink runs comes from the table, the range
 // or a column. The sink's own error is returned unchanged.
-func (s *Session) Read(name string, o ReadOptions, sink func(Batches) error) error {
+func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) error) error {
 	// Everything that can refuse the read runs before the sink, so a caller
 	// that has to decide a status (the HTTP handler) decides it before the
 	// first byte:
@@ -167,7 +162,7 @@ func (s *Session) Read(name string, o ReadOptions, sink func(Batches) error) err
 // for as long as the sink runs, and the budget bounds concurrent reads
 // like any other call. A read is never retried, because the sink may have
 // written to the caller.
-func (c *Cluster) Read(ctx context.Context, u User, name string, o ReadOptions, sink func(Batches) error) error {
+func (c *Cluster) Read(ctx context.Context, u User, name string, o ReadOptions, sink func(model.Batches) error) error {
 	// One call, so its duration spans every fetch and the client's
 	// consumption of the stream.
 	return c.ObservedCall(ctx, u, OpRead, func(s *Session) error { return s.Read(name, o, sink) })

@@ -428,9 +428,9 @@ REST-server memory and gives an early first byte, but it does not
 remove the binding-side materialization. Relieving that for queries
 requires upstream work (a cursor-style query API), which is out of scope
 here. Whole tables take another door. `GET /api/v2/tables/{name}/rows`
-reads through the bulk reader's batched Arrow fetch, one record batch
-per fetch, and each batch is encoded and sent before the next is
-fetched, so a table read is bounded on both sides. A `SELECT *` of a
+reads through the bulk reader's batched Arrow fetch, one fetch of the
+batch size at a time, and each batch is encoded and sent before the
+next is fetched, so a table read is bounded on both sides. A `SELECT *` of a
 whole table is not canonical QuasarDB. The gateway direction raises the
 stakes. Large raw `SELECT`s from thin clients materialize in the
 gateway, so the session budget is the short-term backstop and upstream
@@ -614,7 +614,8 @@ POST   /api/v2/auth/login          {username?, secret_key?} -> {access_token, re
 POST   /api/v2/auth/refresh        refresh token -> new token pair
 POST   /api/v2/auth/logout         invalidates client state; server-side revocation is a future layer
 GET    /api/v2/session             "who am i": session/user/instance introspection (see below)
-POST   /api/v2/query               native qdb query, or DuckDB behind a `#sql` prefix (ADR-0018); streamed, content-negotiated; JSON is the array of results, one per batch (ADR-0010)
+POST   /api/v2/query               native qdb query, or DuckDB behind a `#sql` prefix (ADR-0018); streamed, content-negotiated; JSON is the array of results, one per batch (ADR-0010);
+                                   ?batch_size= sets the most rows per batch (ADR-0010)
 POST   /api/v2/rows                multi-table ingest, a $table column routes each row; body content-negotiated
                                    (CSV, NDJSON, Arrow IPC, and the columnar JSON the query answers;
                                    Content-Encoding); push and deduplication modes
@@ -626,7 +627,8 @@ GET    /api/v2/tables/{name}       the table in the create body's vocabulary, $t
                                    plus its shard size, TTL and tags; M8
 DELETE /api/v2/tables/{name}       remove table; M2, see Tables below
 GET    /api/v2/tables/{name}/rows  the table reader: the bulk reader streamed batch by batch;
-                                   content-negotiated; optional time range and column selection; M2, the contract is the handler's
+                                   content-negotiated; optional time range and column selection; M2, the contract is the handler's;
+                                   ?batch_size= sets the most rows per batch (ADR-0010)
 PUT    /api/v2/tables/{name}/tags/{tag}    attach the tag to the table; M8
 DELETE /api/v2/tables/{name}/tags/{tag}    detach the tag from the table; M8
 GET    /api/v2/tags/{tag}          names of the entries carrying the tag; M8
