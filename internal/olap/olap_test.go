@@ -102,6 +102,7 @@ func TestInstancePolicy(t *testing.T) {
 		for i, setting := range settings {
 			exprs[i] = "current_setting('" + setting.name + "')"
 		}
+		// Counting across batches also catches an omitted or duplicate result.
 		var rows int64
 		err := in.Query(t.Context(), "SELECT "+strings.Join(exprs, ", "), func(seq iter.Seq2[arrow.RecordBatch, error]) error {
 			for rec, err := range seq {
