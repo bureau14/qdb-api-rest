@@ -46,7 +46,8 @@ decisions are in `docs/adr/`.
   (`model.Batches`). `Cluster.Read` and `Cluster.Duck` hand out the same
   type, so every result in the binary is read one way. `query.Stream`
   cuts each result into batches of the caller's batch size through
-  `model.Rebatch`. The session is back in its pool before the sink runs,
+  `model.Rebatch`. The session of `Cluster.Query` is back in its pool
+  before the sink runs,
   and the batch outlives the session. The sink borrows the batch, and
   `Query` releases it after the sink returns, so a sink that never
   ranges over the sequence leaks nothing and a sink that keeps a slice
@@ -297,8 +298,9 @@ decisions are in `docs/adr/`.
   evident from the assertion.
 - Data-shaped behaviour gets property tests (`pgregory.net/rapid`).
   Wire-shaped behaviour gets the e2e harness (`tests/e2e/`).
-- `TestBatchSize` tests the rows per batch that each HTTP route
-  answers in process, and no e2e step checks them (owner, 2026-11-30).
+- `TestBatchSize` checks in process how many rows each batch holds on
+  the query route and the table reader, and no e2e step checks it
+  (owner, 2026-11-30).
 - The metrics have no Go tests, because such a test adds bloat and
   little value (owner, 2026-11-02). The round trip's scrape asserts each
   series by name, and the stress's budget step reads the budget gauge.
