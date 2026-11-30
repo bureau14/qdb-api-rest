@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,6 +41,22 @@ func withHeader(headers map[string]string, name, value string) map[string]string
 	out := maps.Clone(headers)
 	out[name] = value
 	return out
+}
+
+// sandboxReadPath creates a file that the handler's process can read.
+func sandboxReadPath(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "sandbox-read.txt")
+	const contents = "DuckDB sandbox file fixture\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The handler runs in this process, so this read proves the file
+	// would be available without DuckDB's filesystem policy.
+	if got, err := os.ReadFile(path); err != nil || string(got) != contents {
+		t.Fatalf("read sandbox fixture: got %q, want %q (%v)", got, contents, err)
+	}
+	return path
 }
 
 // TestErrorRows checks the status, challenge and problem body on both
@@ -157,58 +173,46 @@ func TestErrorRows(t *testing.T) {
 			"ingest: tables of differing type": {http.MethodPost, ingest(""), csvHeader + "qdbtest_errors_a,2020-01-01T00:00:00Z,1\nqdbtest_errors_b,2020-01-01T00:00:00Z,1\n", csvBody, http.StatusBadRequest, ""},
 			"ingest: no such table":            {http.MethodPost, ingest(""), csvHeader + "qdbtest_errors_none,2020-01-01T00:00:00Z,1\n", csvBody, http.StatusNotFound, ""},
 		}
-		quoteSQL := func(value string) string {
+		quoteSQLLiteral := func(value string) string {
 			return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 		}
 		sandboxDir := t.TempDir()
-		readPath := filepath.Join(sandboxDir, "sandbox-read.txt")
-		const contents = "DuckDB sandbox file fixture\n"
-		if err := os.WriteFile(readPath, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		// The handler runs in this process, so this read proves the file
-		// would be available without DuckDB's filesystem policy.
-		if got, err := os.ReadFile(readPath); err != nil || string(got) != contents {
-			t.Fatalf("read sandbox fixture: got %q, want %q (%v)", got, contents, err)
-		}
-
-		sandboxDetails := make(map[string][]string)
-		addSandboxRow := func(name, sql string, details ...string) {
-			rows[name] = errorRow{http.MethodPost, "/api/v2/query", "#sql " + sql, bearer, http.StatusBadRequest, ""}
-			sandboxDetails[name] = details
-		}
-		addSandboxRow("query: sandbox file read", "SELECT * FROM read_text("+quoteSQL(readPath)+")",
-			"file system operations are disabled by configuration")
-		addSandboxRow("query: sandbox file write", "COPY (SELECT 1) TO "+quoteSQL(filepath.Join(sandboxDir, "sandbox-write.csv")),
-			"file system operations are disabled by configuration")
-		addSandboxRow("query: sandbox file attach", "ATTACH "+quoteSQL(filepath.Join(sandboxDir, "sandbox-attach.duckdb"))+" AS sandbox_file",
-			"file system operations are disabled by configuration")
-		extensionPath := quoteSQL(filepath.Join(sandboxDir, "sandbox_fixture.duckdb_extension"))
-		// INSTALL uses DuckDB's extension directory even for a local source.
-		addSandboxRow("query: sandbox extension install", "INSTALL "+extensionPath,
-			"file system operations are disabled by configuration")
-		addSandboxRow("query: sandbox extension load", "LOAD "+extensionPath,
-			"Loading external extensions is disabled through configuration")
-
-		const attachDenied = "Attaching Quasar databases is disabled through configuration"
-		addSandboxRow("query: sandbox attach with bootstrap secret",
-			"ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied)
+		readPath := quoteSQLLiteral(sandboxReadPath(t, sandboxDir))
+		writePath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox-write.csv"))
+		attachPath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox-attach.duckdb"))
+		extensionPath := quoteSQLLiteral(filepath.Join(sandboxDir, "sandbox_fixture.duckdb_extension"))
 		host, port, err := net.SplitHostPort(strings.TrimPrefix(f.Spec.URI, "qdb://"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		secret := "sandbox_" + strings.ToLower(rand.Text())
-		// The engine may accept the temporary secret. The policy must still
-		// refuse the second catalog, which points to the local fixture.
-		addSandboxRow("query: sandbox attach with client secret",
-			"CREATE TEMPORARY SECRET "+secret+" (TYPE quasar, HOST "+quoteSQL(host)+", PORT "+quoteSQL(port)+"); "+
-				"ATTACH "+quoteSQL("secret="+secret)+" AS sandbox_client (TYPE quasar)",
-			attachDenied, "Creating Quasar secrets is disabled through configuration")
-
-		addSandboxRow("query: sandbox memory limit", "SET memory_limit = '2 GiB'",
-			`memory_limit"" - the configuration has been locked`)
-		addSandboxRow("query: sandbox Quasar pool limit", "SET GLOBAL quasar_max_pool_size = 200",
-			`quasar_max_pool_size"" - the configuration has been locked`)
+		const fileDenied = "file system operations are disabled by configuration"
+		const attachDenied = "Attaching Quasar databases is disabled through configuration"
+		sandboxRows := []struct{ name, sql, reason string }{
+			{"query: sandbox file read", "SELECT * FROM read_text(" + readPath + ")", fileDenied},
+			{"query: sandbox file write", "COPY (SELECT 1) TO " + writePath, fileDenied},
+			{"query: sandbox file attach", "ATTACH " + attachPath + " AS sandbox_file", fileDenied},
+			// INSTALL uses DuckDB's extension directory even for a local source.
+			{"query: sandbox extension install", "INSTALL " + extensionPath, fileDenied},
+			{"query: sandbox extension load", "LOAD " + extensionPath, "Loading external extensions is disabled through configuration"},
+			{"query: sandbox attach with bootstrap secret", "ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied},
+			// The engine may accept the temporary secret. The policy must still
+			// refuse the second catalog, which points to the local fixture.
+			{
+				"query: sandbox attach with client secret",
+				"CREATE TEMPORARY SECRET " + secret + " (TYPE quasar, HOST " + quoteSQLLiteral(host) + ", PORT " + quoteSQLLiteral(port) + "); " +
+					"ATTACH " + quoteSQLLiteral("secret="+secret) + " AS sandbox_client (TYPE quasar)",
+				attachDenied + "|Creating Quasar secrets is disabled through configuration",
+			},
+			{
+				"query: sandbox memory limit", "SET memory_limit = '2 GiB'",
+				`\bmemory_limit\b.*the configuration has been locked`,
+			},
+			{
+				"query: sandbox Quasar pool limit", "SET GLOBAL quasar_max_pool_size = 200",
+				`\bquasar_max_pool_size\b.*the configuration has been locked`,
+			},
+		}
 
 		// The secure cluster refuses the anonymous user, and its login issues
 		// no anonymous token, so the test mints one. Each data route answers
@@ -239,7 +243,7 @@ func TestErrorRows(t *testing.T) {
 				rows[name] = row
 			}
 		}
-		for name, tc := range rows {
+		checkRow := func(name string, tc errorRow, reason *regexp.Regexp) {
 			resp := s.send(tc.method, tc.path, tc.body, tc.headers)
 			if resp.Code != tc.status {
 				t.Errorf("%s: status %d, want %d: %s", name, resp.Code, tc.status, resp.Body.String())
@@ -251,14 +255,16 @@ func TestErrorRows(t *testing.T) {
 			if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil || p.Status != tc.status || p.Title != http.StatusText(tc.status) {
 				t.Errorf("%s: problem body %s (%v)", name, resp.Body.String(), err)
 			}
-			if details := sandboxDetails[name]; len(details) > 0 {
-				matched := slices.ContainsFunc(details, func(detail string) bool {
-					return strings.Contains(p.Detail, detail)
-				})
-				if !matched {
-					t.Errorf("%s: problem detail %q, want one of %q", name, p.Detail, details)
-				}
+			if reason != nil && !reason.MatchString(p.Detail) {
+				t.Errorf("%s: problem detail %q, want pattern %q", name, p.Detail, reason)
 			}
+		}
+		for name, tc := range rows {
+			checkRow(name, tc, nil)
+		}
+		for _, tc := range sandboxRows {
+			row := errorRow{http.MethodPost, "/api/v2/query", "#sql " + tc.sql, bearer, http.StatusBadRequest, ""}
+			checkRow(tc.name, row, regexp.MustCompile(tc.reason))
 		}
 	})
 }
