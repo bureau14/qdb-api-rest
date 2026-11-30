@@ -17,11 +17,10 @@ Scope: the neutral table representation. Package-wide Go rules:
   type that needs a format stays in `internal/encoding`.
 - The type states its ownership: who releases a batch, and when.
 - `BatchSize` is the default and the smallest batch size a client may
-  name, and `MaxBatchSize` the largest.
+  name, and `MaxBatchSize` is the largest.
 - Every result is a `Batches`, a sequence of lent record batches that is
   never empty. Its doc comment holds the lending rules.
 - `Rebatch` cuts any `Batches` into batches of n rows, and only the last
   has fewer. `ConcatBatches` joins batches of one schema, and `Rebatch`
-  and the test fixtures use it. Both take the allocator their copies
-  come from. They live here because they are pure Arrow and several
+  and the test fixtures use it. They live here because they are pure Arrow and several
   packages share them.
