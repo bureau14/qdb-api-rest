@@ -114,7 +114,7 @@ func (s server) direct(t *rapid.T, e encoding.Encoder, q string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	// The ctx is the server's, because query.Run reads the cluster from it.
-	err := query.Run(s.ctx, s.user, q, func(batches model.Batches) error {
+	err := query.Run(s.ctx, s.user, q, model.BatchSize, func(batches model.Batches) error {
 		return e.EncodeStream(s.ctx, &buf, batches)
 	})
 	if err != nil {

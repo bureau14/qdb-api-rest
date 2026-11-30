@@ -108,7 +108,7 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   only when named. Without `?columns` it answers every column, the two
   first. `?start=&end=` are RFC 3339, both or neither, and the range is
   `[start, end)`, with the pair judged by the binding. `Accept` is
-  negotiated as the query's. The read goes through `query.Logged`,
+  negotiated as the query's. The read goes through `query.Stream`,
   which writes the query line with engine `bulk reader`, the table and
   the range. The read runs inside the sink. The status
   is decided before the sink runs: 404 on `qdb.IsTableNotFound`, and 400

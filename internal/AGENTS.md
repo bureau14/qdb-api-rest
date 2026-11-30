@@ -42,20 +42,23 @@ decisions are in `docs/adr/`.
   route.
 - A query result outside `internal/qdb` is the Arrow record batch the
   binding builds through `qdb_query_arrow`, and nothing else.
-  `Cluster.Query` hands it to a sink as slices of `model.MaxBatchSize` rows
-  (`model.Batches`), each retaining the batch, as `Cluster.Read` and
-  `Cluster.Duck` hand out batches, so every result in the binary is read
-  one way. The session is back in its pool before the sink runs, and the
-  batch outlives the session. The sink borrows the batch, and `Query`
-  releases it after the sink returns, so a sink that never ranges over
-  the sequence leaks nothing and a sink that keeps a slice keeps the
-  buffers. Its buffers are C-allocated and that release frees them. On any error the sink does not run. A partial
+  `Cluster.Query` hands the batch to a sink as a sequence of one
+  (`model.Batches`), as `Cluster.Read` and `Cluster.Duck` hand out
+  batches, so every result in the binary is read one way, and
+  `query.Stream` cuts it into batches of the caller's batch size through
+  `model.Rebatch`. The session is back in its pool before the sink runs,
+  and the batch outlives the session. The sink borrows the batch, and
+  `Query` releases it after the sink returns, so a sink that never
+  ranges over the sequence leaks nothing and a sink that keeps a slice
+  keeps the buffers. Its buffers are C-allocated and that release frees
+  them. On any error the sink does not run. A partial
   batch is released inside `internal/qdb`. A statement without a result
   set is one empty batch with no columns. The binding's row-major and
   columnar result paths are not called.
 - A table read is a sequence of such batches (`model.Batches`), one per
-  fetch of the bulk reader and `model.BatchSize` rows each, handed to a
-  sink while the session is held.
+  fetch of the bulk reader, at most `ReadOptions.BatchSize` rows each,
+  handed to a sink while the session is held, and `query.Stream` cuts
+  them through `model.Rebatch`.
   `Cluster.Read` leases one session of the caller's pool for as long as
   the sink runs, and it is not retried. The sink borrows each batch
   until yield returns, and the sequence releases it then, so a value
@@ -248,12 +251,12 @@ decisions are in `docs/adr/`.
   them reads with `observe.PlaneOf` for a metric's label.
 - The plane, the engine and the outcome are `observe`'s named types,
   written through their constructors only.
-- Every query writes one `query` line at info through `query.Logged`:
+- Every query writes one `query` line at info through `query.Stream`:
   engine, plane, `duration_ms`, rows, outcome and the error. `query.Run`
   writes it for both engines, and the table reader writes it with
   engine `bulk reader`, the table and the range. A `query statement` line at debug comes
   before the run with the statement, which the process logger truncates
-  at `observability.log.statement_max_bytes`. `query.Logged` says what each outcome
+  at `observability.log.statement_max_bytes`. `query.Stream` says what each outcome
   means.
 - Any type that holds a secret implements `slog.LogValuer`, so it can
   never print one.
@@ -261,7 +264,7 @@ decisions are in `docs/adr/`.
   `observe.MetricsFrom(ctx)` is the registry, placed once by main, and
   it panics on a context without one, so a test that reaches a route
   or a package that records places `observe.NewMetrics(...)` on its
-  context, and a test that calls `query.Run` or `query.Logged`
+  context, and a test that calls `query.Run` or `query.Stream`
   directly places a plane with `observe.WithPlane`. Every series this binary names carries `observability.metrics.namespace`
   as its prefix, `qdb_rest_` by default (ADR-0019).
 - The cluster's collector (`qdb.Collector`) reads the budget, the

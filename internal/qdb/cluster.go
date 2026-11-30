@@ -474,48 +474,25 @@ func (c *Cluster) ObservedCall(ctx context.Context, u User, op Operation, f func
 	}, opts...)
 }
 
-// slices cuts the batch into a sequence of slices of at most n rows, in
-// order. Each slice retains the batch and is released after yield
-// returns, so the receiver releases none. The caller owns the batch and
-// releases it after the sequence. A batch of no rows is yielded itself,
-// once, so the sequence is never empty.
-func slices(rec arrow.RecordBatch, n int64) model.Batches {
-	return func(yield func(arrow.RecordBatch, error) bool) {
-		// An empty batch is yielded itself, because every receiver expects a
-		// batch and the Arrow encoder reads the first batch's schema.
-		if rec.NumRows() == 0 {
-			yield(rec, nil)
-			return
-		}
-		for start := int64(0); start < rec.NumRows(); start += n {
-			s := rec.NewSlice(start, min(start+n, rec.NumRows()))
-			// The slice is released after yield returns whether the receiver
-			// broke out or not, as lent releases the reader's batches.
-			more := yield(s, nil)
-			s.Release()
-			if !more {
-				return
-			}
-		}
-	}
-}
-
 // Query runs a native query as the user and hands the result to the sink
-// as a sequence of slices of at most model.MaxBatchSize rows. The session is
-// back in its pool before the sink runs, so a slow receiver holds no
-// session. Every error other than the sink's own is returned before the
-// sink is called, and the sink's error is returned as is. A statement
-// with no result set yields one empty batch with no columns. Under
-// WithReadRetry the query is retried once, as Call retries a read. The
-// retry is safe because the query completes before the sink runs.
+// as a sequence of one batch. The session is back in its pool before the
+// sink runs, so a slow receiver holds no session. Every error other than
+// the sink's own is returned before the sink is called, and the sink's
+// error is returned as is. A statement with no result set yields one
+// empty batch with no columns. Under WithReadRetry the query is retried
+// once, as Call retries a read. The retry is safe because the query
+// completes before the sink runs.
 func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(model.Batches) error, opts ...CallOption) error {
 	// The binding materializes the whole result in one fetch, so the
 	// session is needed only for that fetch, and the sink runs after Call
-	// has returned the session:
+	// has returned the session.
 	//
-	//  1. fetch the result on a leased session, retried as opts say;
-	//  2. stand in an empty batch for a statement with no result set;
-	//  3. run the sink over the slices and release the batch afterwards.
+	// 1. It fetches the result on a leased session, retried as opts say.
+	// 2. It stands in an empty batch for a statement with no result set,
+	//    because every receiver expects a batch.
+	// 3. It hands the batch to the sink and releases it after the sink
+	//    returns, so a sink that never ranges over the sequence leaks
+	//    nothing.
 
 	// 1. fetch on a leased session
 	var rec arrow.RecordBatch
@@ -527,21 +504,17 @@ func (c *Cluster) Query(ctx context.Context, u User, q string, sink func(model.B
 	if err != nil {
 		return err
 	}
-	// 2. a nil batch becomes an empty batch with no columns, because every
-	//    receiver expects a batch: Arrow's EncodeStream reads the first
-	//    batch's schema, and Batches is never empty.
+	// 2. stand in an empty batch
 	if rec == nil {
 		rec = model.EmptyBatch(arrow.NewSchema(nil, nil))
 	}
-	// 3. the batch is released after the sink returns rather than when
-	//    yield returns, so a sink that never ranges over the sequence
-	//    leaks nothing. Each slice retains the batch and shares its
-	//    buffers, so a sink that keeps a slice keeps the buffers. The batch
-	//    is sliced here rather than in the encoder, so HTTP and Flight read
-	//    batches of one size and a Flight message stays under gRPC's
-	//    receive limit.
+	// 3. hand the batch to the sink
 	defer rec.Release()
-	return sink(slices(rec, model.MaxBatchSize))
+	// The receiver cuts the batch to its own batch size, as query.Stream
+	// does through model.Rebatch.
+	return sink(func(yield func(arrow.RecordBatch, error) bool) {
+		yield(rec, nil)
+	})
 }
 
 // Describe returns the Arrow schema of a native query's result, as the

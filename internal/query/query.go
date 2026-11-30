@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 
 	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
@@ -86,17 +87,20 @@ func CountRows(b model.Batches, n *int64) model.Batches {
 	}
 }
 
-// Logged runs call with a wrapped sink, writes one info line with the
-// engine, duration, rows pulled, outcome and attrs, and records the
-// duration in the query histogram under the context's plane and u. It
-// returns call's error unchanged. The outcome is ok on success, abandoned
-// when the ctx ended, cut when the sink failed, and error otherwise.
-func Logged(ctx context.Context, e observe.Engine, u qdb.User, call func(func(model.Batches) error) error, sink func(model.Batches) error, attrs ...slog.Attr) error {
+// Stream runs call and hands sink the result cut into batches of n rows.
+// It then writes one info line with the engine, duration, rows pulled,
+// outcome and attrs, and records the duration in the query histogram
+// under the context's plane and u. It returns call's error unchanged. The
+// outcome is ok on success, abandoned when the ctx ended, cut when the
+// sink failed, and error otherwise.
+func Stream(ctx context.Context, e observe.Engine, u qdb.User, n int, call func(func(model.Batches) error) error, sink func(model.Batches) error, attrs ...slog.Attr) error {
 	// The sink's error is kept apart from call's to tell cut from error.
 	var rows int64
 	var sinkErr error
+	// The rows are counted after the cut, so a receiver that stops early
+	// counts the rows of the batches it pulled.
 	wrapped := func(b model.Batches) error {
-		sinkErr = sink(CountRows(b, &rows))
+		sinkErr = sink(CountRows(model.Rebatch(b, n, memory.DefaultAllocator), &rows))
 		return sinkErr
 	}
 
@@ -134,10 +138,11 @@ func Logged(ctx context.Context, e observe.Engine, u qdb.User, call func(func(mo
 }
 
 // Run runs q as u on the engine split picks and streams the result into
-// sink. Every error but the sink's arrives before the sink runs, so a
-// caller can pick a status before writing. Each run logs its statement
-// at debug and one query line.
-func Run(ctx context.Context, u qdb.User, q string, sink func(model.Batches) error) error {
+// sink as batches of n rows, the last one shorter. Every error but the
+// sink's arrives before the sink runs, so a caller can pick a status
+// before writing. Each run logs its statement at debug and one query
+// line.
+func Run(ctx context.Context, u qdb.User, q string, n int, sink func(model.Batches) error) error {
 	// Only the native engine is retried, once: nothing has been sent when
 	// its query completes.
 	text, duck := split(q)
@@ -147,11 +152,11 @@ func Run(ctx context.Context, u qdb.User, q string, sink func(model.Batches) err
 	observe.Logger(ctx).DebugContext(ctx, "query statement",
 		slog.String(observe.KeyStatement, text), slog.Int(observe.KeyStatementBytes, len(text)))
 	if duck {
-		return Logged(ctx, observe.EngineDuckDB, u, func(s func(model.Batches) error) error {
+		return Stream(ctx, observe.EngineDuckDB, u, n, func(s func(model.Batches) error) error {
 			return c.Duck(ctx, u, text, s)
 		}, sink)
 	}
-	return Logged(ctx, observe.EngineNative, u, func(s func(model.Batches) error) error {
+	return Stream(ctx, observe.EngineNative, u, n, func(s func(model.Batches) error) error {
 		return c.Query(ctx, u, text, s, qdb.WithReadRetry())
 	}, sink)
 }

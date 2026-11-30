@@ -294,25 +294,24 @@ func (s server) checkDuckDBFormats(t *rapid.T, tbl table.Table) {
 // table (ADR-0018, Decision 14).
 func (s server) checkFlight(t *rapid.T, tbl table.Table, q string) {
 	t.Helper()
-	// The Flight result is checked against two oracles in a fixed order,
-	// under the HTTP token:
-	//
-	//  1. the Flight result joined into one batch, because the engines cut
-	//     the stream differently;
-	//  2. the rows generated, column by column by name;
-	//  3. the Arrow body of POST /api/v2/query for the same query, read
-	//     into one batch and compared by array equality. Every text format
-	//     is already proven equal to the encoder over these batches, so
-	//     this comparison makes Flight equal to every HTTP format.
-	//
-	// The Flight bearer is the refreshed HTTP access token, because one
-	// token opens both planes (docs/brief.md, Authentication), and the
-	// round trip proves that. A Flight Handshake per iteration was
+	// The test checks the Flight result against two oracles, under the
+	// HTTP token. The Flight bearer is the refreshed HTTP access token,
+	// because one token opens both planes (docs/brief.md, Authentication),
+	// and the round trip proves that. A Flight Handshake per iteration was
 	// rejected, because TestHandshake already proves the handshake.
+	//
+	// 1. It joins the Flight result into one batch, so the comparison does
+	//    not depend on where the server cut the stream.
+	// 2. It compares the batch with the rows generated, column by column
+	//    by name.
+	// 3. It compares the batch by array equality with the Arrow body of
+	//    POST /api/v2/query for the same query, read into one batch. Every
+	//    text format is already proven equal to the encoder over these
+	//    batches, so this comparison makes Flight equal to every HTTP
+	//    format.
 	ctx := qdbflight.Bearer(context.Background(), s.token)
 
-	// 1. the Flight result joined into one batch, because the native engine
-	//    sends model.MaxBatchSize rows per message and DuckDB one vector
+	// 1. the Flight result joined into one batch
 	got := qdbflight.Execute(t, s.flight, ctx, q)
 	defer got.Release()
 

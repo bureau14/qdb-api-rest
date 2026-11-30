@@ -172,7 +172,7 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	//    never, so the handler retries nothing itself.
 	var streamErr error
 	var rows int64
-	err := query.Run(ctx, caller(r), string(q), func(batches model.Batches) error {
+	err := query.Run(ctx, caller(r), string(q), model.BatchSize, func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
 		return streamErr

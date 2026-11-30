@@ -90,9 +90,8 @@ func Release(recs []arrow.RecordBatch) {
 }
 
 // Execute runs a query over Flight, Execute then DoGet, and answers the
-// result joined into one batch the caller releases. A comparison then does
-// not depend on how the server cut the stream: the native engine sends
-// model.MaxBatchSize rows per message and DuckDB one vector.
+// result joined into one batch the caller releases, so a comparison does
+// not depend on where the server cut the stream.
 func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arrow.RecordBatch {
 	t.Helper()
 	schema, recs, err := ReadAll(t, cl, ctx, TicketOf(t, cl, ctx, q))

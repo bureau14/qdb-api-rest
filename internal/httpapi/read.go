@@ -72,7 +72,7 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//
 	//  1. read the parameters. A bad time is the caller's 400, answered
 	//     here;
-	//  2. read the table through query.Logged, with the encoder streaming
+	//  2. read the table through query.Stream, with the encoder streaming
 	//     inside the sink through counters of bytes and rows that feed the
 	//     metrics;
 	//  3. a stream failure is 500 while no byte has gone out. After the
@@ -95,11 +95,11 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	var streamErr error
 	var rows int64
 	u := caller(r)
-	err = query.Logged(ctx, observe.EngineBulkReader, u, func(sink func(model.Batches) error) error {
+	err = query.Stream(ctx, observe.EngineBulkReader, u, model.BatchSize, func(sink func(model.Batches) error) error {
 		return qdb.ClusterFrom(ctx).Read(ctx, u, name, o, sink)
 	}, func(batches model.Batches) error {
 		w.Header().Set("Content-Type", enc.ContentType())
-		// query.Logged keeps its own row count for the query line, so the
+		// query.Stream keeps its own row count for the query line, so the
 		// sink counts the rows again for the row total.
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
 		return streamErr

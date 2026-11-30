@@ -28,30 +28,27 @@ func (Arrow) ContentType() string { return ArrowContentType }
 // schema and carries every batch as one record batch, so the producer's
 // batch size is the wire's.
 func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[arrow.RecordBatch, error]) error {
-	// The writer opens on the first batch, and the stream ends with a
-	// marker:
+	// The writer opens on the first batch's schema, and the stream ends
+	// with a marker.
 	//
-	//  1. open the writer on the first batch;
-	//  2. write each batch whole, with a ctx check per batch;
-	//  3. close the writer, which writes the end-of-stream marker.
+	// 1. It opens the writer when the first batch arrives, because an IPC
+	//    stream carries one schema and only the first batch shows it.
+	// 2. It checks the ctx and writes each batch whole, so a client that
+	//    left is noticed at the batch boundary. The batch keeps the size
+	//    query.Stream cut it to. A batch of no rows is not written, because
+	//    the schema message already carries everything it would, so a
+	//    result of no rows is the schema and the marker alone.
+	// 3. It closes the writer, which writes the end-of-stream marker.
 	var ipcw *ipc.Writer
 	for rec, err := range batches {
 		if err != nil {
 			return err
 		}
-		// 1. an IPC stream carries one schema, and it is known only when
-		//    the first batch arrives, so the writer opens here
+		// 1. open the writer
 		if ipcw == nil {
 			ipcw = ipc.NewWriter(w, ipc.WithSchema(rec.Schema()))
 		}
-		// 2. a client that left is noticed at the batch boundary. The batch
-		//    goes out whole, because the producer already bounds it at
-		//    model.MaxBatchSize rows (Cluster.Query and the bulk reader) or one
-		//    vector (DuckDB). Slicing here was rejected, because the query
-		//    core slices, and the text encoders do not slice either. A batch
-		//    of no rows is not written, because the schema message already
-		//    carries everything it would, so a result of no rows is the
-		//    schema and the marker alone.
+		// 2. write the batch
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -62,10 +59,10 @@ func (Arrow) EncodeStream(ctx context.Context, w io.Writer, batches iter.Seq2[ar
 			return err
 		}
 	}
-	// 3. Close writes the end-of-stream marker. A sequence of no batch
-	//    cannot occur, because the Encoder contract has every producer
-	//    yield at least one. If one did, the writer would still be nil, so
-	//    it is opened on a schema with no fields.
+	// 3. close the writer
+	// A sequence of no batch cannot occur, because the Encoder contract has
+	// every producer yield at least one. If one did, the writer is opened on
+	// a schema with no fields, so the close still writes a stream.
 	if ipcw == nil {
 		ipcw = ipc.NewWriter(w, ipc.WithSchema(arrow.NewSchema(nil, nil)))
 	}
