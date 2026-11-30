@@ -1,18 +1,105 @@
-// This file holds the DuckDB scalar test. The good path in every
-// media type is the round trip (roundtrip_test.go), and the error rows
-// live in errors_test.go.
+// This file holds the DuckDB scalar test and builds the sandbox cases
+// that TestErrorRows runs. The round trip covers other response formats.
 package httpapi
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 )
+
+// sandboxReadPath returns the path to a file with verified contents.
+// It fails the test if the handler's process cannot write or read the file.
+func sandboxReadPath(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "sandbox-read.txt")
+	const contents = "DuckDB sandbox file fixture\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The handler runs in this process, so this read proves the file
+	// would be available without DuckDB's filesystem policy.
+	if got, err := os.ReadFile(path); err != nil || string(got) != contents {
+		t.Fatalf("read sandbox fixture: got %q, want %q (%v)", got, contents, err)
+	}
+	return path
+}
+
+type sandboxErrorRow struct {
+	name    string
+	request errorRow
+	denial  *regexp.Regexp
+}
+
+// duckDBSandboxRows returns authenticated requests and the policy errors
+// they must produce on the fixture cluster.
+func duckDBSandboxRows(t *testing.T, f cluster.Fixture, bearer map[string]string) []sandboxErrorRow {
+	// A bad request can also mean a SQL or fixture error. Each case names
+	// the policy denial that proves the statement reached the restriction.
+	//
+	//  1. Prepare disposable paths so filesystem operations stay in the fixture.
+	//  2. Use the fixture node and a fresh secret name for the additional catalog.
+	//  3. Pair each request with the policy error it exercises.
+
+	t.Helper()
+	quoteLiteral := func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	// 1. prepare disposable paths
+	dir := t.TempDir()
+	readPath := quoteLiteral(sandboxReadPath(t, dir))
+	writePath := quoteLiteral(filepath.Join(dir, "sandbox-write.csv"))
+	attachPath := quoteLiteral(filepath.Join(dir, "sandbox-attach.duckdb"))
+	// A local extension path keeps both requests on the fixture filesystem.
+	// A missing-file error fails the denial check.
+	extensionPath := quoteLiteral(filepath.Join(dir, "sandbox_fixture.duckdb_extension"))
+
+	// 2. use the fixture node and a fresh secret
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(f.Spec.URI, "qdb://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "sandbox_" + strings.ToLower(rand.Text())
+
+	// 3. pair each request with its policy error
+	deniedQuery := func(name, sql, reason string) sandboxErrorRow {
+		return sandboxErrorRow{
+			name:    "query: sandbox " + name,
+			request: errorRow{http.MethodPost, "/api/v2/query", "#sql " + sql, bearer, http.StatusBadRequest, ""},
+			denial:  regexp.MustCompile(reason),
+		}
+	}
+	const fileDenied = "file system operations are disabled by configuration"
+	const attachDenied = "Attaching Quasar databases is disabled through configuration"
+	return []sandboxErrorRow{
+		deniedQuery("file read", "SELECT * FROM read_text("+readPath+")", fileDenied),
+		deniedQuery("file write", "COPY (SELECT 1) TO "+writePath, fileDenied),
+		deniedQuery("file attach", "ATTACH "+attachPath+" AS sandbox_file", fileDenied),
+		// DuckDB checks filesystem access when it installs a local extension.
+		deniedQuery("extension install", "INSTALL "+extensionPath, fileDenied),
+		deniedQuery("extension load", "LOAD "+extensionPath, "Loading external extensions is disabled through configuration"),
+		// qdb_rest is the instance's secret for the initial attach.
+		deniedQuery("attach with bootstrap secret", "ATTACH 'secret=qdb_rest' AS sandbox_bootstrap (TYPE quasar)", attachDenied),
+		// A policy refusal at secret creation stops the batch. If the engine
+		// accepts the secret, it must refuse the second catalog.
+		deniedQuery("attach with client secret",
+			"CREATE TEMPORARY SECRET "+secret+" (TYPE quasar, HOST "+quoteLiteral(host)+", PORT "+quoteLiteral(port)+"); "+
+				"ATTACH "+quoteLiteral("secret="+secret)+" AS sandbox_client (TYPE quasar)",
+			attachDenied+"|Creating Quasar secrets is disabled through configuration"),
+		deniedQuery("memory limit", "SET memory_limit = '2 GiB'", `\bmemory_limit\b.*the configuration has been locked`),
+		deniedQuery("Quasar pool limit", "SET GLOBAL quasar_max_pool_size = 200", `\bquasar_max_pool_size\b.*the configuration has been locked`),
+	}
+}
 
 // TestDuckDBScalars: on each cluster, a #sql query of one row with
 // every DuckDB scalar answers JSON that names each column by its Arrow
