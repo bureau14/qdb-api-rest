@@ -27,6 +27,7 @@ import (
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 )
 
@@ -408,13 +409,12 @@ func WithTable(t T, tbl Table) arrow.RecordBatch {
 func Body(t T, tables ...Table) arrow.RecordBatch {
 	t.Helper()
 	// The tables become one batch so that a body of any format is one run
-	// of its encoder, with no header to strip and no lines to join:
+	// of its encoder, with no header to strip and no lines to join.
 	//
-	//  1. build each table's WithTable batch. The batches share a schema
-	//     because one body is one column list;
-	//  2. concatenate the batches column by column;
-	//  3. assemble the result under the first batch's schema and release
-	//     it on cleanup.
+	// 1. It builds the WithTable batch of each table. The batches share a
+	//    schema, because one body is one column list.
+	// 2. It joins the batches under the first batch's schema and releases
+	//    the result on cleanup.
 
 	// 1. one batch per table
 	parts := make([]arrow.RecordBatch, len(tables))
@@ -422,27 +422,11 @@ func Body(t T, tables ...Table) arrow.RecordBatch {
 		parts[i] = WithTable(t, tbl)
 	}
 
-	// 2. concatenate column by column
-	schema := parts[0].Schema()
-	cols := make([]arrow.Array, schema.NumFields())
-	rows := int64(0)
-	for i := range cols {
-		chunks := make([]arrow.Array, len(parts))
-		for j, p := range parts {
-			chunks[j] = p.Column(i)
-		}
-		var err error
-		if cols[i], err = array.Concatenate(chunks, memory.DefaultAllocator); err != nil {
-			t.Fatalf("concatenate %s: %v", schema.Field(i).Name, err)
-		}
-		defer cols[i].Release()
+	// 2. join the batches
+	out, err := model.ConcatBatches(memory.DefaultAllocator, parts[0].Schema(), parts)
+	if err != nil {
+		t.Fatalf("join the tables: %v", err)
 	}
-	for _, p := range parts {
-		rows += p.NumRows()
-	}
-
-	// 3. the result, under the first batch's schema
-	out := array.NewRecordBatch(schema, cols, rows)
 	t.Cleanup(out.Release)
 	return out
 }

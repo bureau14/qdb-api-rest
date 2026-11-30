@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
 )
 
@@ -88,43 +89,6 @@ func Release(recs []arrow.RecordBatch) {
 	}
 }
 
-// Concat joins batches of one schema into one batch the caller releases.
-// No batches join into an empty batch of the schema.
-func Concat(t table.T, schema *arrow.Schema, recs []arrow.RecordBatch) arrow.RecordBatch {
-	t.Helper()
-	cols := make([]arrow.Array, schema.NumFields())
-	rows := int64(0)
-	// One column at a time: the column's slice of every batch is joined
-	// into one array, because Concatenate joins arrays, not batches.
-	for i := range cols {
-		parts := make([]arrow.Array, len(recs))
-		for n, r := range recs {
-			parts[n] = r.Column(i)
-		}
-		// An empty array of the field's type, because Concatenate needs at
-		// least one input.
-		if len(parts) == 0 {
-			cols[i] = array.MakeArrayOfNull(memory.DefaultAllocator, schema.Field(i).Type, 0)
-			continue
-		}
-		col, err := array.Concatenate(parts, memory.DefaultAllocator)
-		if err != nil {
-			t.Fatalf("concat: %v", err)
-		}
-		cols[i] = col
-		// Every column has the same length, so the last one read is the
-		// batch's row count.
-		rows = int64(col.Len())
-	}
-	// The batch retains the columns, so the arrays built here are released
-	// and the batch is the one reference left.
-	rec := array.NewRecordBatch(schema, cols, rows)
-	for _, c := range cols {
-		c.Release()
-	}
-	return rec
-}
-
 // Execute runs a query over Flight, Execute then DoGet, and answers the
 // result joined into one batch the caller releases. A comparison then does
 // not depend on how the server cut the stream: the native engine sends
@@ -136,7 +100,11 @@ func Execute(t table.T, cl *flightsql.Client, ctx context.Context, q string) arr
 		t.Fatalf("DoGet %s: %v", q, err)
 	}
 	defer Release(recs)
-	return Concat(t, schema, recs)
+	out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
+	if err != nil {
+		t.Fatalf("join the batches of %s: %v", q, err)
+	}
+	return out
 }
 
 // Prepare prepares a query, answers the prepare's dataset schema and the
@@ -177,7 +145,11 @@ func Prepare(t table.T, cl *flightsql.Client, ctx context.Context, q string) (*a
 		t.Fatalf("DoGet prepared %s: %v", q, err)
 	}
 	defer Release(recs)
-	return ps.DatasetSchema(), Concat(t, schema, recs)
+	out, err := model.ConcatBatches(memory.DefaultAllocator, schema, recs)
+	if err != nil {
+		t.Fatalf("join the batches of prepared %s: %v", q, err)
+	}
+	return ps.DatasetSchema(), out
 }
 
 // FromIPC reads an Arrow IPC stream into one batch the caller releases,
@@ -205,7 +177,11 @@ func FromIPC(t table.T, r io.Reader) arrow.RecordBatch {
 	}
 	// One batch, as Execute answers, joined before the retained ones go.
 	defer Release(recs)
-	return Concat(t, rdr.Schema(), recs)
+	out, err := model.ConcatBatches(memory.DefaultAllocator, rdr.Schema(), recs)
+	if err != nil {
+		t.Fatalf("join the arrow stream: %v", err)
+	}
+	return out
 }
 
 // Same reports whether got and want carry equal schemas and equal
