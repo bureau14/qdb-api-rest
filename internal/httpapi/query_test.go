@@ -188,8 +188,8 @@ func batchSizes(t *rapid.T, body *bytes.Buffer) []int64 {
 // batch size, or model.BatchSize without the parameter, and only the last
 // batch is shorter.
 func TestBatchSize(t *testing.T) {
-	// The test derives the expected batch sizes from the row count and the
-	// batch size, so it needs no copy of model.Rebatch.
+	// Each case lists its expected batch sizes, worked out from the 7000
+	// rows and its batch size, so the test needs no copy of model.Rebatch.
 	//
 	// 1. It creates a table of a drawn schema with 7000 rows, more than
 	//    three batches of the default size, and removes it on cleanup.
@@ -206,13 +206,14 @@ func TestBatchSize(t *testing.T) {
 		// short one.
 		{"default", "", []int64{2048, 2048, 2048, 856}},
 		{"3000", "batch_size=3000", []int64{3000, 3000, 1000}},
-		// The two ends of the range are accepted.
+		// The two ends of the range are accepted. The upper end shows only
+		// that, because 7000 rows fit in one batch of it.
 		{"smallest", "batch_size=2048", []int64{2048, 2048, 2048, 856}},
 		{"largest", "batch_size=65536", []int64{7000}},
 	}
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		s := newServer(t, f)
-		bearer := map[string]string{"Authorization": "Bearer " + s.token, "Accept": encoding.ArrowContentType}
+		headers := map[string]string{"Authorization": "Bearer " + s.token, "Accept": encoding.ArrowContentType}
 		rapid.Check(t, func(rt *rapid.T) {
 			// 1. create the table
 			tbl := table.GenerateRows(rt, table.GenerateSchema(rt), rows)
@@ -230,9 +231,9 @@ func TestBatchSize(t *testing.T) {
 				// table does (internal/AGENTS.md, Tests), and a query needs no
 				// range.
 				routes := map[string]*httptest.ResponseRecorder{
-					"native": s.post("/api/v2/query?"+c.params, tbl.Select(), bearer),
-					"#sql":   s.post("/api/v2/query?"+c.params, "#sql "+tbl.SelectSQL(), bearer),
-					"reader": s.readTable(tbl.Name, rangeParams(tbl)+amp+c.params, bearer),
+					"native": s.post("/api/v2/query?"+c.params, tbl.Select(), headers),
+					"#sql":   s.post("/api/v2/query?"+c.params, "#sql "+tbl.SelectSQL(), headers),
+					"reader": s.readTable(tbl.Name, rangeParams(tbl)+amp+c.params, headers),
 				}
 				for route, resp := range routes {
 					if resp.Code != http.StatusOK {
