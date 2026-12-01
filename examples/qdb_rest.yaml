@@ -93,14 +93,13 @@
   # Spilling needs this key and a max_spill_size greater than 0. Without
   # both, such a query fails. The deb and rpm packages make the system
   # read-only for the server and create /var/cache/qdb_rest for spilling, so
-  # set this key to that path there. This file leaves it unset, because it
-  # also serves installs outside the packages, where that path does not
-  # exist, so a fresh install does not spill. The instances of all users can
-  # share one directory, which then holds up to max_instances times
-  # max_spill_size.
+  # set this key to that path there. This file leaves it unset, because the
+  # file also serves installs outside the packages, where that path does not
+  # exist. A fresh install therefore does not spill. The instances of all
+  # users can share one directory, which then holds up to max_instances
+  # times max_spill_size.
   #spill_directory: ""
-  # Bytes one instance may spill. 0 allows no spilling, even when
-  # spill_directory is set.
+  # Bytes one instance may spill. 0 allows no spilling.
   #max_spill_size: 0
   # Instances open at once. When all are in use, a sql call from one more
   # user answers 503.
