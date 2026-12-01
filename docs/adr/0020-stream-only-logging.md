@@ -7,12 +7,12 @@ Date: 2026-11-09
 
 The brief makes the binary cloud-native: it logs to stdout. On a Linux
 host, systemd captures the server's stdout and stderr, into the journal or
-into the file that the server's systemd unit names. In Docker and k8s the
-container runtime captures them (`docs/brief.md`, Vision and Observability
-and logging). A Windows
-service has no stdout, so the brief planned an exception for that one
-platform: a self-rotating log file through `natefinch/lumberjack`, the
-service lifecycle and fatal events in the Event Log, and an
+into a file that the server's unit names, as the unit of the deb and rpm
+packages does. In Docker and k8s the container runtime captures them
+(`docs/brief.md`, the sections "Vision" and "Observability and logging").
+A Windows service has no stdout, so the brief planned an exception for
+that one platform: a self-rotating log file through
+`natefinch/lumberjack`, the service lifecycle and fatal events in the Event Log, and an
 `observability.log.file` key that exposes the file sink everywhere. The
 old Windows package registers `qdb_rest_service.exe`, the old server
 linked into a second binary under `kardianos/service`
