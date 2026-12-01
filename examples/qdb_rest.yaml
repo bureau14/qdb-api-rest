@@ -90,12 +90,14 @@
   # Worker threads. A scan takes one cluster session per worker thread.
   #threads: 4
   # Directory for spilling to disk when a query exceeds the memory limit.
-  # Spilling needs this key and max_spill_size above 0. Without both, such
-  # a query fails. The deb and rpm packages make the system read-only for
-  # the server and create /var/cache/qdb_rest for spilling, so set this key
-  # to that path there. This file leaves it unset, because it also serves
-  # installs outside the packages, where that path does not exist. The
-  # instances of all users can share one directory.
+  # Spilling needs this key and a max_spill_size greater than 0. Without
+  # both, such a query fails. The deb and rpm packages make the system
+  # read-only for the server and create /var/cache/qdb_rest for spilling, so
+  # set this key to that path there. This file leaves it unset, because it
+  # also serves installs outside the packages, where that path does not
+  # exist, so a fresh install does not spill. The instances of all users can
+  # share one directory, which then holds up to max_instances times
+  # max_spill_size.
   #spill_directory: ""
   # Bytes one instance may spill. 0 allows no spilling, even when
   # spill_directory is set.
