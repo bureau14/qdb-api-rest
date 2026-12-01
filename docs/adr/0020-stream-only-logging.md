@@ -5,8 +5,9 @@ Date: 2026-11-09
 
 ## Context
 
-The brief makes the binary cloud-native: it logs to stdout, and journald
-on Linux and the container runtime in Docker and k8s own the capture
+The brief makes the binary cloud-native: it logs to stdout. On Linux,
+systemd owns the capture, into the journal or into the file that the unit
+names, and the container runtime owns it in Docker and k8s
 (`docs/brief.md`, Vision and Observability and logging). A Windows
 service has no stdout, so the brief planned an exception for that one
 platform: a self-rotating log file through `natefinch/lumberjack`, the
