@@ -91,9 +91,11 @@
   #threads: 4
   # Directory for spilling to disk when a query exceeds the memory limit.
   # Spilling needs this key and max_spill_size above 0. Without both, such
-  # a query fails. Under the deb and rpm packages, /var/cache/qdb_rest is
-  # the only path the server can write that survives a reboot, so set this
-  # key to that path there.
+  # a query fails. The deb and rpm packages make the system read-only for
+  # the server and create /var/cache/qdb_rest for spilling, so set this key
+  # to that path there. This file leaves it unset, because it also serves
+  # installs outside the packages, where that path does not exist. The
+  # instances of all users can share one directory.
   #spill_directory: ""
   # Bytes one instance may spill. 0 allows no spilling, even when
   # spill_directory is set.
