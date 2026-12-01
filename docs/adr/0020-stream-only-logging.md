@@ -16,7 +16,8 @@ that one platform: a self-rotating log file through
 Event Log, and an `observability.log.file` key that exposes the file
 sink everywhere. The old Windows package registers
 `qdb_rest_service.exe`, the old server linked into a second binary
-under `kardianos/service` (`qdb-pkg-windows/qdb-server.iss`, `master:apps/qdb_rest_service/main.go`).
+under `kardianos/service`
+(`qdb-pkg-windows/qdb-server.iss`, `master:apps/qdb_rest_service/main.go`).
 
 `log/slog` has a logger, a handler and a plain `io.Writer`, and no
 rolling file writer. The reference projects split on the question:
