@@ -1,6 +1,8 @@
-// This file holds the unit tests of the circuit breaker and of the gate's
-// give-back. They run in the test process on a clock the test advances,
-// and they dial nothing.
+// This file holds the unit tests of the circuit breaker and of the gate
+// that puts each C API call under it. A give-back is the gate handing back
+// a half-open probe whose call produced no result, which reopens the
+// breaker with its window over. The tests run in the test process on a
+// clock the test advances, and they dial nothing.
 package qdb
 
 import (
@@ -77,6 +79,8 @@ func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
 	//     to the check.
 
 	// 1. build the breaker
+	// A small threshold and a window of whole seconds let a sequence of a
+	// few dozen actions reach every state, including a second opening.
 	threshold := rapid.IntRange(1, 4).Draw(t, "threshold")
 	window := time.Duration(rapid.IntRange(1, 60).Draw(t, "window seconds")) * time.Second
 	clock := &testClock{t: time.Unix(0, 0)}
@@ -101,12 +105,15 @@ func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
 			probeWaits = false
 			failures++
 		case actGiveBack:
-			// Only a probe the test holds can be given back.
+			// The gate gives back only its own probe, so the test does too.
 			if probeWaits {
 				b.giveBackProbe()
 				probeWaits = false
 			}
 		case actAdvance:
+			// An advance may stop inside the window, at its end or past it,
+			// and an advance of 0 lets the next admission land at the same
+			// instant.
 			step := rapid.IntRange(0, 2*int(window/time.Second)).Draw(t, "advance seconds")
 			clock.t = clock.t.Add(time.Duration(step) * time.Second)
 		}
@@ -154,8 +161,9 @@ func TestBreakerReopensAfterGiveBack(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		gaveBack := false
 		runBreaker(t, func(t *rapid.T, s breakerStep) {
-			// The give-back acts only on a probe the test held, and the
-			// admission right after it sees no clock advance.
+			// The admission must follow the give-back directly, because an
+			// advance in between would reach the probe through the end of
+			// the window too, and the check would not tell the two apart.
 			if s.action == actGiveBack {
 				gaveBack = s.probeWaited
 				return
@@ -173,7 +181,9 @@ func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
 		runBreaker(t, func(t *rapid.T, s breakerStep) {
 			// Every way to open the breaker, the half-open probe included,
 			// starts from a streak at the threshold, and only a success ends
-			// a streak.
+			// a streak. The test's count also counts a failed probe, which
+			// the breaker leaves out, but only after the count has reached
+			// the threshold, so below it the two counts agree.
 			if s.action == actAdmit && s.failures < s.threshold && (s.err != nil || s.probe) {
 				t.Fatalf("%d failures of %d refused or probed a call: %v", s.failures, s.threshold, s.err)
 			}
@@ -181,6 +191,8 @@ func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
 	})
 }
 
+// TestBreakerHintDuringProbeIsOpenFor pins the exact hint of the defect
+// where a call refused during a probe heard a wait of zero or less.
 func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
 	clock := &testClock{t: time.Unix(0, 0)}
 	b := newBreaker(1, time.Minute, clock.now)
@@ -210,6 +222,8 @@ func TestGateFeedsProbeResult(t *testing.T) {
 		windowOver bool
 	}{
 		{"answer", nil, breakerClosed, false},
+		// ErrConnectionReset is an ErrorType that IsClusterUnavailable
+		// matches, as a lost cluster returns it.
 		{"unavailable cluster", qdbapi.ErrConnectionReset, breakerOpen, false},
 		{"check in Go", errors.New("invalid time range"), breakerOpen, true},
 	}
@@ -218,13 +232,16 @@ func TestGateFeedsProbeResult(t *testing.T) {
 			clock := &testClock{t: time.Unix(0, 0)}
 			c := New(config.Default(), clock.now)
 			defer closeCluster(t, c)
+			// An open breaker whose window ends now, with the streak an
+			// opened breaker has, admits the next call as the probe.
 			setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
 
 			if err := c.gate().run(func() error { return row.err }); !errors.Is(err, row.err) {
 				t.Fatalf("want the call's error, got %v", err)
 			}
 			pos, until, _ := breakerAt(c.breaker)
-			if pos != row.want || (pos == breakerOpen && until.After(clock.t) == row.windowOver) {
+			windowOver := !until.After(clock.t)
+			if pos != row.want || (pos == breakerOpen && windowOver != row.windowOver) {
 				t.Fatalf("after the probe the breaker is %s until %s, want %s with its window over: %v", pos, until, row.want, row.windowOver)
 			}
 		})
