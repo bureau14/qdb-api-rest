@@ -517,42 +517,42 @@ func TestProbeAnswerClosesBreaker(t *testing.T) {
 // a C API call on a leased session and refuses the dial of a pool with no
 // idle session.
 func TestOpenBreakerRefusesCalls(t *testing.T) {
-	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
-		t.Run("binding call", func(t *testing.T) {
-			clock := &testClock{t: time.Now()}
-			c := New(spec.Config(t), clock.now)
-			defer closeCluster(t, c)
-			u := userOf(spec)
-			// The refusal then comes from the binding call and not from a
-			// dial.
-			warmPool(t, c, u)
-			setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
-
-			err := c.Call(context.Background(), u, func(s *Session) error {
+	// The statistics row goes through the path that marks the binding's
+	// plain errors as an unreachable node, and the refusal must not become
+	// one.
+	calls := []struct {
+		name string
+		call func(c *Cluster, u User) error
+	}{
+		{"binding call", func(c *Cluster, u User) error {
+			return c.Call(context.Background(), u, func(s *Session) error {
 				_, err := s.tables()
 				return err
 			})
-			var open *BreakerOpenError
-			if !errors.As(err, &open) {
-				t.Fatalf("want a *BreakerOpenError from the binding call, got %v", err)
-			}
-		})
-		t.Run("statistics", func(t *testing.T) {
-			clock := &testClock{t: time.Now()}
-			c := New(spec.Config(t), clock.now)
-			defer closeCluster(t, c)
-			u := userOf(spec)
-			warmPool(t, c, u)
-			setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
-
-			// The statistics path marks the binding's plain errors as an
-			// unreachable node, and the refusal must not become one.
+		}},
+		{"statistics", func(c *Cluster, u User) error {
 			_, err := c.Statistics(context.Background(), u)
-			var open *BreakerOpenError
-			if !errors.As(err, &open) {
-				t.Fatalf("want a *BreakerOpenError from the statistics call, got %v", err)
-			}
-		})
+			return err
+		}},
+	}
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		for _, tc := range calls {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := &testClock{t: time.Now()}
+				c := New(spec.Config(t), clock.now)
+				defer closeCluster(t, c)
+				u := userOf(spec)
+				// The refusal then comes from the C API call and not from a
+				// dial.
+				warmPool(t, c, u)
+				setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
+
+				var open *BreakerOpenError
+				if err := tc.call(c, u); !errors.As(err, &open) {
+					t.Fatalf("want a *BreakerOpenError, got %v", err)
+				}
+			})
+		}
 		t.Run("dial", func(t *testing.T) {
 			clock := &testClock{t: time.Now()}
 			c := New(spec.Config(t), clock.now)
@@ -577,40 +577,38 @@ func TestOpenBreakerRefusesCalls(t *testing.T) {
 // asked the breaker yet, so a caller that leaves during the wait leaves
 // the breaker open with its window over.
 func TestBudgetWaitHoldsNoProbe(t *testing.T) {
-	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
-		// The test takes the only budget unit itself, then ends the window
-		// and calls with a context that has already ended, so the pool's
-		// dial waits for the unit and returns the context's error before
-		// the handshake.
-		//
-		//  1. fill the budget;
-		//  2. end the window;
-		//  3. dial and leave;
-		//  4. check the breaker.
-		cfg := spec.Config(t)
-		cfg.Pool.MaxSessions, cfg.Pool.PerUserMax = 1, 1
-		clock := &testClock{t: time.Now()}
-		c := New(cfg, clock.now)
-		defer closeCluster(t, c)
+	// The test takes the only budget unit itself, then ends the window and
+	// calls with a context that has already ended, so the pool's dial waits
+	// for the unit and returns the context's error before the handshake.
+	// The dial never reaches a cluster, so the test needs no qdbd.
+	//
+	//  1. fill the budget;
+	//  2. end the window;
+	//  3. dial and leave;
+	//  4. check the breaker.
+	cfg := config.Default()
+	cfg.Pool.MaxSessions, cfg.Pool.PerUserMax = 1, 1
+	clock := &testClock{t: time.Now()}
+	c := New(cfg, clock.now)
+	defer closeCluster(t, c)
 
-		// 1. fill the budget
-		if err := c.budget.acquire(context.Background()); err != nil {
-			t.Fatalf("take the unit: %v", err)
-		}
-		defer c.budget.release()
-		// 2. end the window
-		setBreaker(c.breaker, breakerOpen, clock.t, cfg.Pool.Breaker.Failures)
-		// 3. dial and leave
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		if err := c.Call(ctx, userOf(spec), func(*Session) error { return nil }); !errors.Is(err, context.Canceled) {
-			t.Fatalf("want the caller's cancellation from the budget wait, got %v", err)
-		}
-		// 4. check the breaker
-		if pos, until, _ := breakerAt(c.breaker); pos != breakerOpen || until.After(clock.t) {
-			t.Fatalf("after a dial that left in the budget wait the breaker is %s until %s, want open with its window over", pos, until)
-		}
-	})
+	// 1. fill the budget
+	if err := c.budget.acquire(context.Background()); err != nil {
+		t.Fatalf("take the unit: %v", err)
+	}
+	defer c.budget.release()
+	// 2. end the window
+	setBreaker(c.breaker, breakerOpen, clock.t, cfg.Pool.Breaker.Failures)
+	// 3. dial and leave
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Call(ctx, anonymous, func(*Session) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want the caller's cancellation from the budget wait, got %v", err)
+	}
+	// 4. check the breaker
+	if pos, until, _ := breakerAt(c.breaker); pos != breakerOpen || until.After(clock.t) {
+		t.Fatalf("after a dial that left in the budget wait the breaker is %s until %s, want open with its window over", pos, until)
+	}
 }
 
 // TestReadStreamFeedsOnlyUnavailable: an error from the read's stream
