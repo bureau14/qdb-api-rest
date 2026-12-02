@@ -209,8 +209,8 @@ func (c *Cluster) gate() breakerGate {
 // reports the cluster's errors as an ErrorType. An error of another type
 // comes from a check in Go before the network, such as a reader's invalid
 // time range, or from the direct connection that Statistics and
-// NodeStatistics open to one node, and proves nothing about the cluster. Every error that
-// qdbapi.IsClusterUnavailable matches is an ErrorType.
+// NodeStatistics open to one node, and proves nothing about the cluster.
+// Every error that qdbapi.IsClusterUnavailable matches is an ErrorType.
 func fromCluster(err error) bool {
 	var e qdbapi.ErrorType
 	return errors.As(err, &e)
@@ -235,11 +235,10 @@ func (g breakerGate) feed(err error) {
 
 // run makes one C API call under the breaker. It refuses the call with a
 // *BreakerOpenError while the breaker is open or its probe is in flight,
-// and feeds the breaker the
-// cluster's answer. When the call is the breaker's half-open probe and
-// panics or fails before it reaches the cluster, run gives the probe back,
-// so the next call becomes the probe at once. An ungated gate only makes
-// the call.
+// and feeds the breaker the cluster's answer. When the call is the
+// breaker's half-open probe and panics or fails before it reaches the
+// cluster, run gives the probe back, so the next call becomes the probe at
+// once. An ungated gate only makes the call.
 func (g breakerGate) run(call func() error) error {
 	if g.cluster == nil {
 		return call()

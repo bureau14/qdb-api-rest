@@ -35,12 +35,11 @@ func (s breakerState) String() string {
 // breaker fails fast for a cluster that stops answering. breakerGate, in
 // cluster.go, asks it before each C API call and feeds it the cluster's
 // answer. The breaker opens for openFor, its window, after threshold
-// consecutive failures.
-// After the window it admits one call as the probe, and the probe's result
-// closes or reopens it. A probe whose call ends without the cluster's
-// answer is given back, which reopens the breaker with its window already
-// over. A call admitted before the breaker opened can still close or
-// reopen it while the probe runs.
+// consecutive failures. After the window it admits one call as the probe,
+// and the probe's result closes or reopens it. A probe whose call ends
+// without the cluster's answer is given back, which reopens the breaker
+// with its window already over. A call admitted before the breaker opened
+// can still close or reopen it while the probe runs.
 type breaker struct {
 	mu        sync.Mutex
 	pos       breakerState

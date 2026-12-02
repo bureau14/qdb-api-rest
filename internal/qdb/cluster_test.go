@@ -476,8 +476,9 @@ func TestCallHoldsNoProbeBeforeBindingCall(t *testing.T) {
 }
 
 // TestProbeAnswerClosesBreaker checks that the probe's first C API call
-// that the cluster answers closes the breaker before the closure returns. A lookup
-// of a table that does not exist is an answer, so the test needs no table.
+// that the cluster answers closes the breaker before the closure returns.
+// A lookup of a table that does not exist is an answer, so the test needs
+// no table.
 func TestProbeAnswerClosesBreaker(t *testing.T) {
 	missing := fmt.Sprintf("qdbtest_missing_%d", time.Now().UnixNano())
 	calls := []struct {
