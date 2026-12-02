@@ -205,6 +205,16 @@ func (c *Cluster) gate() breakerGate {
 	return breakerGate{cluster: c}
 }
 
+// fromCluster reports whether err is the cluster's own answer. The binding
+// reports the cluster's errors as an ErrorType. An error of another type
+// comes from a check in Go before the network, such as a reader's invalid
+// time range or a failed direct connection, and proves nothing about the
+// cluster.
+func fromCluster(err error) bool {
+	var e qdbapi.ErrorType
+	return errors.As(err, &e)
+}
+
 // feed tells the breaker what one C API call proved. An ungated gate does
 // nothing.
 func (g breakerGate) feed(err error) {
@@ -251,17 +261,13 @@ func (g breakerGate) run(call func() error) error {
 	if probe {
 		defer func() {
 			if !fed {
-				g.cluster.breaker.abandonProbe()
+				g.cluster.breaker.giveBackProbe()
 			}
 		}()
 	}
 	// 3. run and feed
 	err = call()
-	// The binding reports the cluster's errors as an ErrorType. An error
-	// of another type comes from a check in Go before the network, such as
-	// a reader's invalid time range, and proves nothing about the cluster.
-	var answer qdbapi.ErrorType
-	if err == nil || errors.As(err, &answer) {
+	if err == nil || fromCluster(err) {
 		g.feed(err)
 		fed = true
 	}

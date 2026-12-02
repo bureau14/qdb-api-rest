@@ -103,7 +103,7 @@ func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
 		case actGiveBack:
 			// Only a probe the test holds can be given back.
 			if probeWaits {
-				b.abandonProbe()
+				b.giveBackProbe()
 				probeWaits = false
 			}
 		case actAdvance:

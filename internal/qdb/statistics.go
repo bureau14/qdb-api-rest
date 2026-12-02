@@ -27,9 +27,8 @@ func nodeError(err error) error {
 	// with a plain error, and every read after it fails with an ErrorType.
 	// The breaker's refusal passes through too, so the caller hears its
 	// Retry-After.
-	var e qdbapi.ErrorType
 	var open *BreakerOpenError
-	if err == nil || errors.As(err, &e) || errors.As(err, &open) {
+	if err == nil || fromCluster(err) || errors.As(err, &open) {
 		return err
 	}
 	// The sentinel is not IsClusterUnavailable, so one down node does not

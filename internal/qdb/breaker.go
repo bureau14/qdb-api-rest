@@ -97,11 +97,11 @@ func (b *breaker) allow() (bool, error) {
 	}
 }
 
-// abandonProbe gives back a probe that ended without a result: a half-open
+// giveBackProbe gives back a probe that ended without a result: a half-open
 // breaker reopens with its window already over, so the next call becomes
 // the probe. In any other state the probe already fed its result, and
 // nothing changes.
-func (b *breaker) abandonProbe() {
+func (b *breaker) giveBackProbe() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.pos == breakerHalfOpen {
