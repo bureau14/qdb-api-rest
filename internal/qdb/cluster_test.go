@@ -456,6 +456,8 @@ func TestCallHoldsNoProbeBeforeBindingCall(t *testing.T) {
 		defer closeCluster(t, c)
 		u := userOf(spec)
 		warmPool(t, c, u)
+		// An open breaker whose window ends now admits the next call as the
+		// probe, and the streak is the one an opened breaker has.
 		setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
 
 		err := c.Call(context.Background(), u, func(*Session) error {
@@ -482,6 +484,8 @@ func TestProbeAnswerClosesBreaker(t *testing.T) {
 		call func(s *Session) error
 	}{
 		{"query", func(s *Session) error {
+			// A batch would mean the query succeeded, which the test does not
+			// expect, but the test still owns it.
 			rec, err := s.fetch("select * from " + missing)
 			if rec != nil {
 				rec.Release()
@@ -573,7 +577,8 @@ func TestOpenBreakerRefusesCalls(t *testing.T) {
 			if !errors.As(err, &open) {
 				t.Fatalf("want a *BreakerOpenError from the dial, got %v", err)
 			}
-			// No session came out of the refused dial.
+			// No session came out of the refused dial. Dialed counts only the
+			// dials that succeeded.
 			if s := c.poolFor(u).Stats(); s.Idle != 0 || s.InUse != 0 || s.Dialed != 0 {
 				t.Fatalf("the refused dial left sessions behind: %+v", s)
 			}
@@ -595,6 +600,7 @@ func TestBudgetWaitHoldsNoProbe(t *testing.T) {
 	//  3. dial and leave;
 	//  4. check the breaker.
 	cfg := config.Default()
+	// Configuration validation keeps the per-user cap within the budget.
 	cfg.Pool.MaxSessions, cfg.Pool.PerUserMax = 1, 1
 	clock := &testClock{t: time.Now()}
 	c := New(cfg, clock.now)
@@ -608,6 +614,8 @@ func TestBudgetWaitHoldsNoProbe(t *testing.T) {
 	// 2. end the window
 	setBreaker(c.breaker, breakerOpen, clock.t, cfg.Pool.Breaker.Failures)
 	// 3. dial and leave
+	// The pool reserves a dial before it looks at the context, so the
+	// cancellation surfaces in the budget wait.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := c.Call(ctx, anonymous, func(*Session) error { return nil }); !errors.Is(err, context.Canceled) {
@@ -668,7 +676,8 @@ func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
 
 				// 2. read with a failing sink
 				// The range is one shard, because a read of an empty table
-				// under no range probes every shard of a forever range.
+				// under no range makes the reader scan every shard of a range
+				// with no end, which is slow.
 				o := ReadOptions{BatchSize: 16, Start: time.Unix(0, 0), End: time.Unix(3600, 0)}
 				err := c.Read(ctx, u, name, o, func(model.Batches) error {
 					setBreaker(c.breaker, breakerClosed, time.Time{}, threshold-1)
