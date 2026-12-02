@@ -55,9 +55,8 @@ type Cluster struct {
 	// native session holds a unit from before its dial until its close
 	// returns, and a DuckDB call holds one for as long as it runs.
 	budget *budget
-	// breaker is the per-cluster circuit breaker that Call gates on. Dials
-	// and calls that find the cluster unavailable feed it. The readiness
-	// probe does not feed it.
+	// breaker is the per-cluster circuit breaker. breakerGate puts C API
+	// calls under it.
 	breaker *breaker
 	// retries counts the second attempts of Call. The collector reads it.
 	retries atomic.Int64
@@ -190,17 +189,127 @@ func (c *Cluster) handleOptions(u credentials) *qdbapi.HandleOptions {
 // ErrInvalidReply on a push (sc-19944) keeps its own answer.
 var ErrCredentialsRefused = errors.New("qdb: the cluster refused the credentials")
 
+// breakerGate puts C API calls under the breaker of cluster, or lets them
+// through untouched when cluster is nil.
+type breakerGate struct {
+	cluster *Cluster
+}
+
+// ungated is the gate for the calls the breaker must not see: the
+// readiness probe's dial and query (ADR-0004), and the dial that
+// instanceOf makes to learn why a DuckDB attach failed.
+var ungated = breakerGate{}
+
+// gate returns the gate that puts a C API call under the cluster's breaker.
+func (c *Cluster) gate() breakerGate {
+	return breakerGate{cluster: c}
+}
+
+// fromCluster reports whether err is the cluster's own answer. The binding
+// reports the cluster's errors as an ErrorType. An error of another type
+// comes from a check in Go before the network, such as a reader's invalid
+// time range, or from the direct connection that Statistics and
+// NodeStatistics open to one node, and proves nothing about the cluster.
+// Every error that qdbapi.IsClusterUnavailable matches is an ErrorType.
+func fromCluster(err error) bool {
+	var e qdbapi.ErrorType
+	return errors.As(err, &e)
+}
+
+// recordUnavailable counts err as a failure when it says the cluster was
+// unavailable, and does nothing otherwise. An ungated gate does nothing.
+func (g breakerGate) recordUnavailable(err error) {
+	if g.cluster != nil && qdbapi.IsClusterUnavailable(err) {
+		g.cluster.breaker.recordFailure()
+	}
+}
+
+// settle tells the breaker how a whole request ended. A request that got
+// the cluster's answer resets the failure streak, whatever the answer
+// said, because a rejected request and a refused credential are answers.
+// An unavailable cluster, a breaker refusal and an error the cluster did
+// not give, such as a client's broken pipe, change nothing. An ungated
+// gate does nothing.
+func (g breakerGate) settle(err error) {
+	if g.cluster == nil || qdbapi.IsClusterUnavailable(err) {
+		return
+	}
+	if err == nil || fromCluster(err) {
+		g.cluster.breaker.forgetFailures()
+	}
+}
+
+// run makes one C API call under the breaker. It refuses the call with a
+// *BreakerOpenError while the breaker is open or its probe is in flight,
+// and counts the call as a failure when the cluster was unavailable. An
+// answer closes the breaker only when the call is the half-open probe.
+// When the probe panics or fails before it reaches the cluster, run gives
+// it back, so the next call becomes the probe at once. An ungated gate
+// only makes the call.
+func (g breakerGate) run(call func() error) error {
+	if g.cluster == nil {
+		return call()
+	}
+	// The breaker sees each call before and after it runs.
+	//
+	//  1. It asks the breaker first, so a refused call never reaches the
+	//     cluster.
+	//  2. When the call is the probe, it defers the give-back, which runs
+	//     on every exit, a panic included.
+	//  3. It runs the call. A failure always counts. An answer counts only
+	//     for the probe, because a request can answer cheap calls and still
+	//     fail, and settle resets the streak once the whole request is
+	//     answered.
+
+	// 1. ask the breaker
+	probe, err := g.cluster.breaker.allow()
+	if err != nil {
+		return err
+	}
+	// 2. give back a probe that fed nothing
+	// Only a panic or an error that fromCluster rejects leaves the flag
+	// unset. A C API call cannot be cancelled, because none takes a
+	// context, so every other call returns the cluster's answer.
+	fed := false
+	if probe {
+		defer func() {
+			if !fed {
+				g.cluster.breaker.giveBackProbe()
+			}
+		}()
+	}
+	// 3. run and record
+	err = call()
+	switch {
+	case qdbapi.IsClusterUnavailable(err):
+		g.cluster.breaker.recordFailure()
+		fed = true
+	case probe && (err == nil || fromCluster(err)):
+		g.cluster.breaker.recordSuccess()
+		fed = true
+	}
+	return err
+}
+
 // connect dials one session for the user. A budgeted dial takes a budget
 // unit first and holds it until the session's close returns. A dial that
-// fails gives its unit back at once. On a secure cluster, a dial that fails
-// other than by an unreachable cluster is ErrCredentialsRefused.
-func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool) (qdbapi.Session, error) {
+// fails gives its unit back at once. g decides whether the handshake runs
+// under the breaker. On a secure cluster, a handshake that reaches the
+// cluster and fails other than by an unreachable cluster is
+// ErrCredentialsRefused.
+func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool, g breakerGate) (qdbapi.Session, error) {
 	// A dial is three steps, and a failure at any of them leaves the
-	// budget as it found it:
+	// budget as it found it.
 	//
-	//  1. a budgeted dial takes its unit first;
-	//  2. dial;
-	//  3. on a failed dial, give the unit back and classify a refusal.
+	//  1. A budgeted dial takes its unit first, outside the gate, so a
+	//     dial that waits for a unit cannot be the half-open probe while
+	//     it waits.
+	//  2. It dials through the gate.
+	//  3. On a failed dial, it gives the unit back and classifies the
+	//     failure as a refusal on a secure cluster only, because an
+	//     insecure cluster checks no credential. The login and the data
+	//     routes share this classification, because both dial through
+	//     here.
 
 	// 1. take the unit
 	if budgeted {
@@ -209,16 +318,21 @@ func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool) (qd
 		}
 	}
 	// 2. dial
-	hdl, err := qdbapi.NewSessionFactory(c.handleOptions(u)).NewSession()
-	// 3. give the unit back and classify a refusal. An insecure cluster
-	//    checks no credential, so only a secure cluster's failed dial is
-	//    a refusal. The login and the data routes see one classification,
-	//    because both dial through here.
+	var hdl qdbapi.Session
+	err := g.run(func() error {
+		var err error
+		hdl, err = qdbapi.NewSessionFactory(c.handleOptions(u)).NewSession()
+		return err
+	})
+	// 3. give the unit back and classify a refusal
 	if err != nil {
 		if budgeted {
 			c.budget.release()
 		}
-		if c.Secured() && !qdbapi.IsClusterUnavailable(err) {
+		// The breaker's refusal stops the handshake before it reaches the
+		// cluster, so it says nothing about the credentials.
+		var open *BreakerOpenError
+		if c.Secured() && !qdbapi.IsClusterUnavailable(err) && !errors.As(err, &open) {
 			err = fmt.Errorf("%w: %w", ErrCredentialsRefused, err)
 		}
 		return qdbapi.Session{}, err
@@ -226,10 +340,11 @@ func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool) (qd
 	return hdl, nil
 }
 
-// dial is a user pool's dialer: a budgeted connect.
+// dial is a user pool's dialer: a budgeted connect whose handshake runs
+// under the breaker.
 func (c *Cluster) dial(u credentials) func(context.Context) (qdbapi.Session, error) {
 	return func(ctx context.Context) (qdbapi.Session, error) {
-		return c.connect(ctx, u, true)
+		return c.connect(ctx, u, true, c.gate())
 	}
 }
 
@@ -288,13 +403,17 @@ func (c *Cluster) poolFor(u User) *qdbapi.SessionPool {
 // afterwards: a query's record batch, which owns its C-allocated buffers
 // and frees them on release. A Session is built per checkout. Call wraps
 // the session the user's pool leased, and Probe wraps the session it
-// dialed itself. One goroutine uses a Session at a time.
+// dialed itself. One goroutine uses a Session at a time. Each C API call
+// that a method starts runs through gate, so the breaker can refuse it and
+// hears the cluster's answer.
 type Session struct {
 	session qdbapi.Session
+	gate    breakerGate
 }
 
-func newSession(session qdbapi.Session) *Session {
-	return &Session{session: session}
+// newSession wraps the binding's session under the gate g.
+func newSession(session qdbapi.Session, g breakerGate) *Session {
+	return &Session{session: session, gate: g}
 }
 
 // closeAsync closes the handle on its own goroutine, because qdb_close
@@ -312,7 +431,12 @@ func (s *Session) closeAsync() {
 // is released here, and nil is returned. A statement that produces no
 // result set (DDL) yields a nil batch.
 func (s *Session) fetch(q string) (arrow.RecordBatch, error) {
-	rec, err := s.session.Query(q).FetchArrow()
+	var rec arrow.RecordBatch
+	err := s.gate.run(func() error {
+		var err error
+		rec, err = s.session.Query(q).FetchArrow()
+		return err
+	})
 	if err != nil {
 		if rec != nil {
 			rec.Release()
@@ -326,7 +450,12 @@ func (s *Session) fetch(q string) (arrow.RecordBatch, error) {
 // query. A statement without a result set has the empty schema, which
 // matches the empty batch Query hands the sink for it.
 func (s *Session) describe(q string) (*arrow.Schema, error) {
-	sc, err := s.session.Query(q).ValidateArrow()
+	var sc *arrow.Schema
+	err := s.gate.run(func() error {
+		var err error
+		sc, err = s.session.Query(q).ValidateArrow()
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -337,21 +466,34 @@ func (s *Session) describe(q string) (*arrow.Schema, error) {
 	return sc, nil
 }
 
+// columns returns the columns of the table called name, without the
+// implied $timestamp. The binding's error for an unknown table passes
+// through unchanged.
+func (s *Session) columns(name string) ([]qdbapi.TsColumnInfo, error) {
+	var cols []qdbapi.TsColumnInfo
+	err := s.gate.run(func() error {
+		var err error
+		cols, err = s.session.Table(name).ColumnsInfo()
+		return err
+	})
+	return cols, err
+}
+
 // CreateTable creates the table called name, with cols after the implied
 // $timestamp column and a shard size of shard.
 func (s *Session) CreateTable(name string, shard time.Duration, cols ...qdbapi.TsColumnInfo) error {
-	return s.session.Table(name).Create(shard, cols...)
+	return s.gate.run(func() error { return s.session.Table(name).Create(shard, cols...) })
 }
 
 // RemoveTable removes the table name.
 func (s *Session) RemoveTable(name string) error {
-	return s.session.Table(name).Remove()
+	return s.gate.run(func() error { return s.session.Table(name).Remove() })
 }
 
 // PushArrow writes every table the writer holds in one batch. The writer
 // pins the Go buffers it hands to the C API for the duration of the call.
 func (s *Session) PushArrow(w *qdbapi.ArrowWriter) error {
-	return w.Push(s.session)
+	return s.gate.run(func() error { return w.Push(s.session) })
 }
 
 // callConfig carries per-call options.
@@ -369,25 +511,6 @@ type CallOption func(*callConfig)
 // streaming do not opt in.
 func WithReadRetry() CallOption {
 	return func(cc *callConfig) { cc.retry = true }
-}
-
-// callerLeft reports whether err is the caller's own context ending. Such
-// an error says nothing about the cluster and does not feed the breaker.
-func callerLeft(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// feedBreaker tells the breaker what a cluster interaction proved.
-func (c *Cluster) feedBreaker(err error) {
-	// Only an unreachable cluster is a failure.
-	if qdbapi.IsClusterUnavailable(err) {
-		c.breaker.recordFailure()
-		return
-	}
-	// A nil error or an answer means the cluster is up, whatever the
-	// answer said. A rejected request, a refused credential and a failure
-	// in the caller's own Go code are all answers.
-	c.breaker.recordSuccess()
 }
 
 // Operation names the Cluster method that holds a session for one call.
@@ -427,10 +550,12 @@ func (c *Cluster) observeCall(op Operation, u User, d time.Duration, err error) 
 	c.calls.WithLabelValues(labels...).Observe(d.Seconds())
 }
 
-// Call runs f on a session authenticated as u. It returns a
-// *BreakerOpenError while the cluster is unreachable. WithReadRetry allows
-// one retry of an idempotent read. Call records no duration, and
-// ObservedCall is the variant that does.
+// Call runs f on a session authenticated as u. Each C API call that f or
+// the session's dial makes returns a *BreakerOpenError while the breaker
+// refuses calls. WithReadRetry allows one retry of an idempotent read.
+// A request that ends with the cluster's answer resets the breaker's
+// failure streak. Call records no duration, and ObservedCall is the
+// variant that does.
 func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts ...CallOption) error {
 	var cc callConfig
 	for _, opt := range opts {
@@ -438,26 +563,21 @@ func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts
 	}
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		remaining, ok := c.breaker.allow()
-		if !ok {
-			return &BreakerOpenError{RetryAfter: remaining}
-		}
-		err = c.poolFor(u).Do(ctx, func(s qdbapi.Session) error { return f(newSession(s)) })
-		// The caller's own cancellation says nothing about the cluster.
-		if callerLeft(err) {
-			return err
-		}
-		c.feedBreaker(err)
-		// A second dial with refused credentials is refused the same way,
-		// although the binding calls the refusal's ErrInvalidReply retryable.
+		// f's C API calls ask the breaker one at a time, so while f reads
+		// a request body or writes a response, it holds no probe.
+		err = c.poolFor(u).Do(ctx, func(s qdbapi.Session) error { return f(newSession(s, c.gate())) })
+		// The binding calls ErrInvalidReply retryable, but a refused dial
+		// is refused again. A breaker refusal and the caller's cancellation
+		// are not the binding's errors, so IsRetryable rejects them.
 		if !cc.retry || !qdbapi.IsRetryable(err) || errors.Is(err, ErrCredentialsRefused) {
-			return err
+			break
 		}
 		cc.retry = false
 		// The cluster counts the retry, because internal/qdb reads no
 		// metrics from the context.
 		c.retries.Add(1)
 	}
+	c.gate().settle(err)
 	return err
 }
 
@@ -541,25 +661,21 @@ func (c *Cluster) Describe(ctx context.Context, u User, q string, opts ...CallOp
 
 // Authenticate checks the user's credentials with one direct dial outside
 // the user pools. A pool keeps the credentials it was created with, so a
-// lease could only confirm those. The breaker gates the dial and hears its
-// outcome. The budget does not count the dial, because the session lives
-// for one handshake and closes on its own goroutine. A refused dial is an
-// answer and the caller's error, ErrCredentialsRefused on a secure
-// cluster. An unreachable cluster is IsClusterUnavailable.
+// lease could only confirm those. The handshake runs under the breaker,
+// and its answer resets the breaker's failure streak as a request's does.
+// On a secure cluster, a refused dial is ErrCredentialsRefused. An
+// unreachable cluster is IsClusterUnavailable, and an open breaker is a
+// *BreakerOpenError.
 func (c *Cluster) Authenticate(ctx context.Context, u User) error {
-	remaining, ok := c.breaker.allow()
-	if !ok {
-		return &BreakerOpenError{RetryAfter: remaining}
-	}
-	hdl, err := c.connect(ctx, u.credentials(), false)
-	if callerLeft(err) {
-		return err
-	}
-	c.feedBreaker(err)
+	// The budget does not count the dial, because the session lives for
+	// one handshake and closes on its own goroutine.
+	hdl, err := c.connect(ctx, u.credentials(), false, c.gate())
+	c.gate().settle(err)
 	if err != nil {
 		return err
 	}
-	newSession(hdl).closeAsync()
+	// The session only gets closed, so it needs no gate.
+	newSession(hdl, ungated).closeAsync()
 	return nil
 }
 
@@ -570,11 +686,11 @@ func (c *Cluster) Authenticate(ctx context.Context, u User) error {
 // REST API's own user authenticates. The query proves that the session
 // serves queries.
 func (c *Cluster) Probe(ctx context.Context) error {
-	hdl, err := c.connect(ctx, c.ownCredentials(), false)
+	hdl, err := c.connect(ctx, c.ownCredentials(), false, ungated)
 	if err != nil {
 		return err
 	}
-	s := newSession(hdl)
+	s := newSession(hdl, ungated)
 	rec, qerr := s.fetch(c.readinessQuery)
 	s.closeAsync()
 	if rec != nil {
@@ -668,15 +784,15 @@ func (c *Cluster) instanceOf(ctx context.Context, up *userPool, u User) (*olap.I
 	//    one direct dial as the user asks the cluster. A refused dial
 	//    replaces the attach error, and any other outcome keeps
 	//    olap.ErrAttach and its 503. The dial runs on this failure path
-	//    only. It goes through connect and not Authenticate, because a
-	//    DuckDB call does not feed the breaker. Refusing an empty username
-	//    in credentialsOf was rejected, because it misses a user removed
-	//    after login.
+	//    only. Refusing an empty username in credentialsOf was rejected,
+	//    because it misses a user removed after login.
 	if errors.Is(err, olap.ErrAttach) && c.Secured() {
-		hdl, derr := c.connect(ctx, u.credentials(), false)
+		// The dial is ungated, because a DuckDB call does not feed the
+		// breaker.
+		hdl, derr := c.connect(ctx, u.credentials(), false, ungated)
 		switch {
 		case derr == nil:
-			newSession(hdl).closeAsync()
+			newSession(hdl, ungated).closeAsync()
 		case errors.Is(derr, ErrCredentialsRefused):
 			err = derr
 		}
