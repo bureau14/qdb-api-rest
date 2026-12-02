@@ -55,9 +55,10 @@ type Cluster struct {
 	// native session holds a unit from before its dial until its close
 	// returns, and a DuckDB call holds one for as long as it runs.
 	budget *budget
-	// breaker is the per-cluster circuit breaker. Each C API call of a
-	// user's session, each user pool's dial and each login pass it through
-	// the cluster's gate. The readiness probe and instanceOf's dial do not.
+	// breaker is the per-cluster circuit breaker. Each C API call that a
+	// user's session starts, each user pool's dial and each login pass it
+	// through the cluster's gate. The bulk reader's fetches during a read,
+	// the readiness probe and instanceOf's dial do not.
 	breaker *breaker
 	// retries counts the second attempts of Call. The collector reads it.
 	retries atomic.Int64
@@ -196,9 +197,9 @@ type breakerGate struct {
 	cluster *Cluster
 }
 
-// ungated is the gate of a call the breaker must not see: the readiness
-// probe's (ADR-0004), and the dial with which instanceOf asks the cluster
-// why a DuckDB attach failed.
+// ungated is the gate for the calls the breaker must not see: the
+// readiness probe's dial and query (ADR-0004), and the dial that
+// instanceOf makes to learn why a DuckDB attach failed.
 var ungated = breakerGate{}
 
 // gate returns the gate that puts a C API call under the cluster's breaker.
@@ -258,7 +259,7 @@ func (g breakerGate) run(call func() error) error {
 		return err
 	}
 	// 2. give back a probe that fed nothing
-	// Only a panic or a check in Go before the network leaves the flag
+	// Only a panic or an error that fromCluster rejects leaves the flag
 	// unset. A C API call cannot be cancelled, because none takes a
 	// context, so every other call returns the cluster's answer.
 	fed := false
@@ -550,8 +551,8 @@ func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts
 	}
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		// f's C API calls pass the breaker one at a time, so f is not the
-		// probe while it reads a request body or writes a response.
+		// f's C API calls ask the breaker one at a time, so while f reads
+		// a request body or writes a response, it holds no probe.
 		err = c.poolFor(u).Do(ctx, func(s qdbapi.Session) error { return f(newSession(s, c.gate())) })
 		// A second dial with refused credentials is refused the same way,
 		// although the binding calls the refusal's ErrInvalidReply
@@ -660,8 +661,7 @@ func (c *Cluster) Authenticate(ctx context.Context, u User) error {
 	if err != nil {
 		return err
 	}
-	// The session exists only to be closed, and a close is no call the
-	// breaker judges.
+	// The session only gets closed, so it needs no gate.
 	newSession(hdl, ungated).closeAsync()
 	return nil
 }
