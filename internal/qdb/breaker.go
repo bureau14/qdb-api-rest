@@ -34,10 +34,8 @@ func (s breakerState) String() string {
 
 // breaker fails fast for a cluster that stops answering. breakerGate, in
 // cluster.go, asks it before each C API call and feeds it the cluster's
-// answer. An unreachable or overloaded cluster is a failure, and any error
-// the cluster itself returns, such as a rejected query or refused
-// credentials, is a success, because the cluster answered. The breaker
-// opens for openFor, its window, after threshold consecutive failures.
+// answer. The breaker opens for openFor, its window, after threshold
+// consecutive failures.
 // After the window it admits one call as the probe, and the probe's result
 // closes or reopens it. A probe whose call ends without the cluster's
 // answer is given back, which reopens the breaker with its window already
@@ -103,7 +101,7 @@ func (b *breaker) allow() (probe bool, err error) {
 	}
 }
 
-// giveBackProbe gives back a probe that fed the breaker no result: a
+// giveBackProbe gives back a probe that fed the breaker no result. A
 // half-open breaker reopens with its window already over, so the next call
 // becomes the probe. The gate calls it after its probe's call, only when
 // the call fed nothing. In any other state a result already moved the
