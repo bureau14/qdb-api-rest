@@ -25,8 +25,10 @@ var ErrNodeUnreachable = errors.New("qdb: node unreachable")
 func nodeError(err error) error {
 	// A direct connection is the binding's one statistics path that fails
 	// with a plain error, and every read after it fails with an ErrorType.
-	var e qdbapi.ErrorType
-	if err == nil || errors.As(err, &e) {
+	// The breaker's refusal passes through too, so the caller hears its
+	// Retry-After.
+	var open *BreakerOpenError
+	if err == nil || fromCluster(err) || errors.As(err, &open) {
 		return err
 	}
 	// The sentinel is not IsClusterUnavailable, so one down node does not
@@ -41,9 +43,11 @@ func nodeError(err error) error {
 func (c *Cluster) Statistics(ctx context.Context, u User) (map[string]NodeStats, error) {
 	var stats map[string]qdbapi.Statistics
 	err := c.ObservedCall(ctx, u, OpStatistics, func(s *Session) error {
-		var err error
-		stats, err = s.session.Statistics()
-		return nodeError(err)
+		return nodeError(s.gate.run(func() error {
+			var err error
+			stats, err = s.session.Statistics()
+			return err
+		}))
 	}, WithReadRetry())
 	if err != nil {
 		return nil, err
@@ -76,7 +80,12 @@ func (c *Cluster) NodeStatistics(ctx context.Context, u User, addr string) (Node
 
 	var st qdbapi.Statistics
 	err := c.ObservedCall(ctx, u, OpNodeStatistics, func(s *Session) error {
-		endpoints, err := s.session.Cluster().Endpoints()
+		var endpoints []qdbapi.Endpoint
+		err := s.gate.run(func() error {
+			var err error
+			endpoints, err = s.session.Cluster().Endpoints()
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -87,8 +96,11 @@ func (c *Cluster) NodeStatistics(ctx context.Context, u User, addr string) (Node
 		}
 		// 3. The read shares the session of step 1, because one checkout per
 		//    request is what the pool and the budget are built around.
-		st, err = s.session.NodeStatistics(addr)
-		return nodeError(err)
+		return nodeError(s.gate.run(func() error {
+			var err error
+			st, err = s.session.NodeStatistics(addr)
+			return err
+		}))
 	}, WithReadRetry())
 	if err != nil {
 		return NodeStats{}, err

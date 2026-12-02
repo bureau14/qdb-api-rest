@@ -227,7 +227,12 @@ func schemaOfMetadata(md qdbapi.TableMetadata) *arrow.Schema {
 func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 	// Metadata is the fetching call and not CachedMetadata, because a
 	// listing describes the cluster as it is at the call.
-	md, err := s.session.Table(name).Metadata()
+	var md qdbapi.TableMetadata
+	err := s.gate.run(func() error {
+		var err error
+		md, err = s.session.Table(name).Metadata()
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +297,13 @@ type TableInfo struct {
 // cluster's order. The binding's error for an unknown entry passes
 // through unchanged, so IsTableNotFound classifies it.
 func (s *Session) tags(name string) ([]string, error) {
-	return s.session.Table(name).GetTags()
+	var tags []string
+	err := s.gate.run(func() error {
+		var err error
+		tags, err = s.session.Table(name).GetTags()
+		return err
+	})
+	return tags, err
 }
 
 // Table answers the named table as the user: its schema and its tags,
