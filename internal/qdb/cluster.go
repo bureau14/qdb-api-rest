@@ -55,10 +55,8 @@ type Cluster struct {
 	// native session holds a unit from before its dial until its close
 	// returns, and a DuckDB call holds one for as long as it runs.
 	budget *budget
-	// breaker is the per-cluster circuit breaker. Each C API call that a
-	// user's session starts, each user pool's dial and each login pass it
-	// through the cluster's gate. The bulk reader's fetches during a read,
-	// the readiness probe and instanceOf's dial do not.
+	// breaker is the per-cluster circuit breaker. breakerGate puts C API
+	// calls under it.
 	breaker *breaker
 	// retries counts the second attempts of Call. The collector reads it.
 	retries atomic.Int64
@@ -210,8 +208,8 @@ func (c *Cluster) gate() breakerGate {
 // fromCluster reports whether err is the cluster's own answer. The binding
 // reports the cluster's errors as an ErrorType. An error of another type
 // comes from a check in Go before the network, such as a reader's invalid
-// time range, or from the statistics path's own connection to one node,
-// and proves nothing about the cluster. Every error that
+// time range, or from the direct connection that Statistics and
+// NodeStatistics open to one node, and proves nothing about the cluster. Every error that
 // qdbapi.IsClusterUnavailable matches is an ErrorType.
 func fromCluster(err error) bool {
 	var e qdbapi.ErrorType
@@ -236,7 +234,8 @@ func (g breakerGate) feed(err error) {
 }
 
 // run makes one C API call under the breaker. It refuses the call with a
-// *BreakerOpenError while the breaker is open, and feeds the breaker the
+// *BreakerOpenError while the breaker is open or its probe is in flight,
+// and feeds the breaker the
 // cluster's answer. When the call is the breaker's half-open probe and
 // panics or fails before it reaches the cluster, run gives the probe back,
 // so the next call becomes the probe at once. An ungated gate only makes
@@ -245,13 +244,13 @@ func (g breakerGate) run(call func() error) error {
 	if g.cluster == nil {
 		return call()
 	}
-	// The breaker sees the call before and after it runs:
+	// The breaker sees each call before and after it runs.
 	//
-	//  1. ask the breaker first, so a refused call never reaches the
-	//     cluster;
-	//  2. when the call is the probe, defer the give-back, which runs on
-	//     every exit, a panic included;
-	//  3. run the call, and feed the breaker only the cluster's answer.
+	//  1. It asks the breaker first, so a refused call never reaches the
+	//     cluster.
+	//  2. When the call is the probe, it defers the give-back, which runs
+	//     on every exit, a panic included.
+	//  3. It runs the call and feeds the breaker only the cluster's answer.
 
 	// 1. ask the breaker
 	probe, err := g.cluster.breaker.allow()
@@ -282,19 +281,22 @@ func (g breakerGate) run(call func() error) error {
 // connect dials one session for the user. A budgeted dial takes a budget
 // unit first and holds it until the session's close returns. A dial that
 // fails gives its unit back at once. g decides whether the handshake runs
-// under the breaker: the cluster's gate for a user pool's dial and a
-// login, ungated for the readiness probe and instanceOf. On a secure
-// cluster, a handshake that fails other than by an unreachable cluster is
+// under the breaker. On a secure cluster, a handshake that reaches the
+// cluster and fails other than by an unreachable cluster is
 // ErrCredentialsRefused.
 func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool, g breakerGate) (qdbapi.Session, error) {
 	// A dial is three steps, and a failure at any of them leaves the
-	// budget as it found it:
+	// budget as it found it.
 	//
-	//  1. a budgeted dial takes its unit first, outside the gate, so a
+	//  1. A budgeted dial takes its unit first, outside the gate, so a
 	//     dial that waits for a unit cannot be the half-open probe while
-	//     it waits;
-	//  2. dial through the gate;
-	//  3. on a failed dial, give the unit back and classify a refusal.
+	//     it waits.
+	//  2. It dials through the gate.
+	//  3. On a failed dial, it gives the unit back and classifies the
+	//     failure as a refusal on a secure cluster only, because an
+	//     insecure cluster checks no credential. The login and the data
+	//     routes share this classification, because both dial through
+	//     here.
 
 	// 1. take the unit
 	if budgeted {
@@ -309,10 +311,7 @@ func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool, g b
 		hdl, err = qdbapi.NewSessionFactory(c.handleOptions(u)).NewSession()
 		return err
 	})
-	// 3. give the unit back and classify a refusal. An insecure cluster
-	//    checks no credential, so only a secure cluster's failed dial is
-	//    a refusal. The login and the data routes see one classification,
-	//    because both dial through here.
+	// 3. give the unit back and classify a refusal
 	if err != nil {
 		if budgeted {
 			c.budget.release()
@@ -393,9 +392,7 @@ func (c *Cluster) poolFor(u User) *qdbapi.SessionPool {
 // the session the user's pool leased, and Probe wraps the session it
 // dialed itself. One goroutine uses a Session at a time. Each C API call
 // that a method starts runs through gate, so the breaker can refuse it and
-// hears its result. The bulk reader's fetches inside a read's sink run
-// outside the gate, and Read feeds the breaker their error only when it
-// shows the cluster unavailable.
+// hears the cluster's answer.
 type Session struct {
 	session qdbapi.Session
 	gate    breakerGate
@@ -554,11 +551,9 @@ func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts
 		// f's C API calls ask the breaker one at a time, so while f reads
 		// a request body or writes a response, it holds no probe.
 		err = c.poolFor(u).Do(ctx, func(s qdbapi.Session) error { return f(newSession(s, c.gate())) })
-		// A second dial with refused credentials is refused the same way,
-		// although the binding calls the refusal's ErrInvalidReply
-		// retryable. The breaker's refusal and the caller's own
-		// cancellation are not the binding's errors, so they are not
-		// retryable.
+		// The binding calls ErrInvalidReply retryable, but a refused dial
+		// is refused again. A breaker refusal and the caller's cancellation
+		// are not the binding's errors, so IsRetryable rejects them.
 		if !cc.retry || !qdbapi.IsRetryable(err) || errors.Is(err, ErrCredentialsRefused) {
 			return err
 		}
@@ -650,10 +645,10 @@ func (c *Cluster) Describe(ctx context.Context, u User, q string, opts ...CallOp
 
 // Authenticate checks the user's credentials with one direct dial outside
 // the user pools. A pool keeps the credentials it was created with, so a
-// lease could only confirm those. The handshake runs under the breaker. A
-// refused dial is an answer and the caller's error, ErrCredentialsRefused
-// on a secure cluster. An unreachable cluster is IsClusterUnavailable, and
-// an open breaker is a *BreakerOpenError.
+// lease could only confirm those. The handshake runs under the breaker. On
+// a secure cluster, a refused dial is ErrCredentialsRefused. An
+// unreachable cluster is IsClusterUnavailable, and an open breaker is a
+// *BreakerOpenError.
 func (c *Cluster) Authenticate(ctx context.Context, u User) error {
 	// The budget does not count the dial, because the session lives for
 	// one handshake and closes on its own goroutine.
@@ -771,10 +766,11 @@ func (c *Cluster) instanceOf(ctx context.Context, up *userPool, u User) (*olap.I
 	//    one direct dial as the user asks the cluster. A refused dial
 	//    replaces the attach error, and any other outcome keeps
 	//    olap.ErrAttach and its 503. The dial runs on this failure path
-	//    only. It dials ungated, because a DuckDB call does not feed the
-	//    breaker. Refusing an empty username in credentialsOf was rejected,
+	//    only. Refusing an empty username in credentialsOf was rejected,
 	//    because it misses a user removed after login.
 	if errors.Is(err, olap.ErrAttach) && c.Secured() {
+		// The dial is ungated, because a DuckDB call does not feed the
+		// breaker.
 		hdl, derr := c.connect(ctx, u.credentials(), false, ungated)
 		switch {
 		case derr == nil:
