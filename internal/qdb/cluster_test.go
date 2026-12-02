@@ -484,8 +484,8 @@ func TestProbeAnswerClosesBreaker(t *testing.T) {
 		call func(s *Session) error
 	}{
 		{"query", func(s *Session) error {
-			// A batch would mean the query succeeded, which the test does not
-			// expect, but the test still owns it.
+			// fetch returns a batch only when the query succeeds, which the
+			// test does not expect, and the test releases it then.
 			rec, err := s.fetch("select * from " + missing)
 			if rec != nil {
 				rec.Release()
