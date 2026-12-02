@@ -208,10 +208,10 @@ func TestAuthenticate(t *testing.T) {
 	if got := c.Stats(); got.Users != 0 {
 		t.Fatalf("a login left %d pool(s) behind", got.Users)
 	}
-	// 4. The breaker stays closed, because a refusal is an answer from a
-	//    cluster that is up.
-	if _, err := c.breaker.allow(); err != nil {
-		t.Fatal("a refused credential opened the breaker")
+	// 4. The breaker stays closed with no failure counted, because a
+	//    refusal is an answer from a cluster that is up.
+	if pos, _, failures := breakerAt(c.breaker); pos != breakerClosed || failures != 0 {
+		t.Fatalf("a refused credential fed the breaker: state %s, failures %d", pos, failures)
 	}
 
 	// 5. The insecure cluster accepts the anonymous user.
@@ -651,7 +651,14 @@ func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
 				if err := c.CreateTable(ctx, u, name, time.Hour, []Column{{Name: "v", Type: "double"}}); err != nil {
 					t.Fatalf("create: %v", err)
 				}
-				t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+				// The removal closes the breaker first, because the row may
+				// leave it open, and runs before the cluster closes.
+				defer func() {
+					setBreaker(c.breaker, breakerClosed, time.Time{}, 0)
+					if err := c.RemoveTable(context.Background(), u, name); err != nil {
+						t.Errorf("remove %s: %v", name, err)
+					}
+				}()
 
 				// 2. read with a failing sink
 				// The range is one shard, because a read of an empty table
