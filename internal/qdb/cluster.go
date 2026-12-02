@@ -55,9 +55,9 @@ type Cluster struct {
 	// native session holds a unit from before its dial until its close
 	// returns, and a DuckDB call holds one for as long as it runs.
 	budget *budget
-	// breaker is the per-cluster circuit breaker that Call gates on. Dials
-	// and calls that find the cluster unavailable feed it. The readiness
-	// probe does not feed it.
+	// breaker is the per-cluster circuit breaker. Each C API call of a
+	// user's session and each dial for a user pass it through the cluster's
+	// gate. The readiness probe does not.
 	breaker *breaker
 	// retries counts the second attempts of Call. The collector reads it.
 	retries atomic.Int64
@@ -379,7 +379,9 @@ func (c *Cluster) poolFor(u User) *qdbapi.SessionPool {
 // and frees them on release. A Session is built per checkout. Call wraps
 // the session the user's pool leased, and Probe wraps the session it
 // dialed itself. One goroutine uses a Session at a time. Each C API call
-// runs through gate, so the breaker can refuse it and hears its result.
+// that a method starts runs through gate, so the breaker can refuse it and
+// hears its result. The bulk reader's fetches inside a read's sink run
+// outside the gate, and Read hands the breaker their failure.
 type Session struct {
 	session qdbapi.Session
 	gate    breakerGate
