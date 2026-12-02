@@ -212,40 +212,67 @@ func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
 	}
 }
 
-// TestGateFeedsProbeResult checks that a probe's result closes or reopens
-// the breaker when the cluster gave it, and that a probe that failed
-// before the network gives itself back.
-func TestGateFeedsProbeResult(t *testing.T) {
+// TestGateFeedsBreaker runs one request through the gate, as Call does,
+// and checks where the request leaves the breaker. The probe rows check
+// that a probe's answer closes the breaker, that its failure reopens it,
+// and that a probe that failed before the network gives itself back. The
+// request rows check that a failed request counts toward the threshold
+// whatever calls it answered first, and that an answered request resets
+// the streak.
+func TestGateFeedsBreaker(t *testing.T) {
+	// ErrConnectionReset is an ErrorType that IsClusterUnavailable
+	// matches, as a lost cluster returns it.
+	lost := qdbapi.ErrConnectionReset
 	rows := []struct {
 		name string
-		err  error
-		want breakerState
+		// probe starts the breaker open with its window over, so the first
+		// call is the probe. Otherwise the breaker starts closed, one
+		// failure below the threshold.
+		probe bool
+		// calls are the results of the request's calls in order, and the
+		// request settles with the last one, as Call settles its error.
+		calls []error
+		want  breakerState
 		// windowOver says that the breaker reopened with its window over,
 		// as a give-back leaves it.
 		windowOver bool
 	}{
-		{"answer", nil, breakerClosed, false},
-		// ErrConnectionReset is an ErrorType that IsClusterUnavailable
-		// matches, as a lost cluster returns it.
-		{"unavailable cluster", qdbapi.ErrConnectionReset, breakerOpen, false},
-		{"check in Go", errors.New("invalid time range"), breakerOpen, true},
+		{"probe answered", true, []error{nil}, breakerClosed, false},
+		{"probe found the cluster unavailable", true, []error{lost}, breakerOpen, false},
+		{"probe failed in Go", true, []error{errors.New("invalid time range")}, breakerOpen, true},
+		{"request failed after an answered call", false, []error{nil, lost}, breakerOpen, false},
+		{"request answered", false, []error{nil}, breakerClosed, false},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &testClock{t: time.Unix(0, 0)}
 			c := New(config.Default(), clock.now)
 			defer closeCluster(t, c)
-			// An open breaker whose window ends now, with the streak an
-			// opened breaker has, admits the next call as the probe.
-			setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
-
-			if err := c.gate().run(func() error { return row.err }); !errors.Is(err, row.err) {
-				t.Fatalf("want the call's error, got %v", err)
+			threshold := c.poolCfg.Breaker.Failures
+			if row.probe {
+				// An open breaker whose window ends now, with the streak an
+				// opened breaker has, admits the next call as the probe.
+				setBreaker(c.breaker, breakerOpen, clock.t, threshold)
+			} else {
+				setBreaker(c.breaker, breakerClosed, time.Time{}, threshold-1)
 			}
-			pos, until, _ := breakerAt(c.breaker)
+
+			for _, want := range row.calls {
+				if err := c.gate().run(func() error { return want }); !errors.Is(err, want) {
+					t.Fatalf("want the call's error %v, got %v", want, err)
+				}
+			}
+			c.gate().settle(row.calls[len(row.calls)-1])
+
+			pos, until, failures := breakerAt(c.breaker)
 			windowOver := !until.After(clock.t)
 			if pos != row.want || (pos == breakerOpen && windowOver != row.windowOver) {
-				t.Fatalf("after the probe the breaker is %s until %s, want %s with its window over: %v", pos, until, row.want, row.windowOver)
+				t.Fatalf("after the request the breaker is %s until %s, want %s with its window over: %v", pos, until, row.want, row.windowOver)
+			}
+			// A closed breaker forgets its streak once a request is
+			// answered.
+			if pos == breakerClosed && failures != 0 {
+				t.Fatalf("after an answered request the streak is %d, want 0", failures)
 			}
 		})
 	}
