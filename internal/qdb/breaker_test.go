@@ -1,0 +1,227 @@
+// This file holds the unit tests of the circuit breaker and of the gate's
+// give-back. They run in the test process on a clock the test advances,
+// and they dial nothing.
+package qdb
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"pgregory.net/rapid"
+
+	"github.com/bureau14/qdb-api-rest/internal/config"
+)
+
+// testClock is a clock that moves only when the test advances it.
+type testClock struct{ t time.Time }
+
+func (k *testClock) now() time.Time { return k.t }
+
+// setBreaker puts the breaker in position pos with its window ending at
+// openUntil and its failure streak at failures, as no sequence of calls
+// could do in one step.
+func setBreaker(b *breaker, pos breakerState, openUntil time.Time, failures int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pos, b.openUntil, b.failures = pos, openUntil, failures
+}
+
+// breakerAt reads the breaker's position, window and failure streak
+// without admitting a call, which would move an open breaker past its
+// window to half-open.
+func breakerAt(b *breaker) (breakerState, time.Time, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pos, b.openUntil, b.failures
+}
+
+// breakerAction is one step of a drawn sequence.
+type breakerAction int
+
+const (
+	actAdmit breakerAction = iota
+	actSuccess
+	actFailure
+	actGiveBack
+	actAdvance
+)
+
+// breakerStep is what runBreaker hands a check after each action: the
+// action, what the test knew before the action, and what allow answered
+// when the action admitted a call.
+type breakerStep struct {
+	action    breakerAction
+	threshold int
+	window    time.Duration
+	// probeWaited says that a probe the test was given waited for a
+	// result before the action.
+	probeWaited bool
+	// failures counts the failures the test recorded since the last
+	// success, before the action.
+	failures int
+	probe    bool
+	err      error
+}
+
+// runBreaker drives a breaker through a drawn sequence of actions and
+// hands each step to check.
+func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
+	// The test keeps what it knows of the breaker from the actions it
+	// took, so each check compares the breaker with values it built and
+	// not with a second copy of the breaker's logic.
+	//
+	//  1. build a breaker on a clock that only the test advances;
+	//  2. run each action, update what the test knows, and hand the step
+	//     to the check.
+
+	// 1. build the breaker
+	threshold := rapid.IntRange(1, 4).Draw(t, "threshold")
+	window := time.Duration(rapid.IntRange(1, 60).Draw(t, "window seconds")) * time.Second
+	clock := &testClock{t: time.Unix(0, 0)}
+	b := newBreaker(threshold, window, clock.now)
+	probeWaits, failures := false, 0
+
+	// 2. run and check each action
+	actions := rapid.SliceOfN(rapid.SampledFrom([]breakerAction{
+		actAdmit, actSuccess, actFailure, actGiveBack, actAdvance,
+	}), 1, 60).Draw(t, "actions")
+	for _, a := range actions {
+		s := breakerStep{action: a, threshold: threshold, window: window, probeWaited: probeWaits, failures: failures}
+		switch a {
+		case actAdmit:
+			s.probe, s.err = b.allow()
+			probeWaits = probeWaits || s.probe
+		case actSuccess:
+			b.recordSuccess()
+			probeWaits, failures = false, 0
+		case actFailure:
+			b.recordFailure()
+			probeWaits = false
+			failures++
+		case actGiveBack:
+			// Only a probe the test holds can be given back.
+			if probeWaits {
+				b.abandonProbe()
+				probeWaits = false
+			}
+		case actAdvance:
+			step := rapid.IntRange(0, 2*int(window/time.Second)).Draw(t, "advance seconds")
+			clock.t = clock.t.Add(time.Duration(step) * time.Second)
+		}
+		check(t, s)
+	}
+}
+
+// refusal returns the breaker's refusal in err, or nil when err is not one.
+func refusal(err error) *BreakerOpenError {
+	var open *BreakerOpenError
+	if errors.As(err, &open) {
+		return open
+	}
+	return nil
+}
+
+func TestBreakerAdmitsOneProbeAtATime(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		runBreaker(t, func(t *rapid.T, s breakerStep) {
+			if s.action == actAdmit && s.probeWaited && s.probe {
+				t.Fatal("a second probe was admitted while the first waited for its result")
+			}
+		})
+	})
+}
+
+func TestBreakerRefusesDuringProbeWithFullWindow(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		runBreaker(t, func(t *rapid.T, s breakerStep) {
+			open := refusal(s.err)
+			if s.action != actAdmit || open == nil {
+				return
+			}
+			if s.probeWaited && open.RetryAfter != s.window {
+				t.Fatalf("refused during a probe with a hint of %s, want the window %s", open.RetryAfter, s.window)
+			}
+			if open.RetryAfter <= 0 || open.RetryAfter > s.window {
+				t.Fatalf("refused with a hint of %s, want one in (0, %s]", open.RetryAfter, s.window)
+			}
+		})
+	})
+}
+
+func TestBreakerReopensAfterGiveBack(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		gaveBack := false
+		runBreaker(t, func(t *rapid.T, s breakerStep) {
+			// The give-back acts only on a probe the test held, and the
+			// admission right after it sees no clock advance.
+			if s.action == actGiveBack {
+				gaveBack = s.probeWaited
+				return
+			}
+			if s.action == actAdmit && gaveBack && !s.probe {
+				t.Fatalf("the admission after a give-back was not the probe: %v", s.err)
+			}
+			gaveBack = false
+		})
+	})
+}
+
+func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		runBreaker(t, func(t *rapid.T, s breakerStep) {
+			// Every way to open the breaker, the half-open probe included,
+			// starts from a streak at the threshold, and only a success ends
+			// a streak.
+			if s.action == actAdmit && s.failures < s.threshold && (s.err != nil || s.probe) {
+				t.Fatalf("%d failures of %d refused or probed a call: %v", s.failures, s.threshold, s.err)
+			}
+		})
+	})
+}
+
+func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
+	clock := &testClock{t: time.Unix(0, 0)}
+	b := newBreaker(1, time.Minute, clock.now)
+	b.recordFailure()
+	// Past the window, the first admission becomes the probe, so the
+	// second is refused while the probe is in flight.
+	clock.t = clock.t.Add(2 * time.Minute)
+	if probe, err := b.allow(); !probe || err != nil {
+		t.Fatalf("want the probe after the window, got probe %v, err %v", probe, err)
+	}
+	_, err := b.allow()
+	if open := refusal(err); open == nil || open.RetryAfter != time.Minute {
+		t.Fatalf("want a refusal with a hint of 1m during the probe, got %v", err)
+	}
+}
+
+func TestGateGivesBackAPanickingProbe(t *testing.T) {
+	// The cluster dials nothing, because the gate runs a closure and not
+	// the binding.
+	//
+	//  1. end the breaker's window, so the next gated call is the probe;
+	//  2. run a gated call that panics, and recover the panic;
+	//  3. check that the breaker reopened with its window over and that
+	//     the next admission is the probe.
+	clock := &testClock{t: time.Unix(0, 0)}
+	c := New(config.Default(), clock.now)
+	defer closeCluster(t, c)
+
+	// 1. end the window
+	setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
+
+	// 2. panic inside the gate
+	func() {
+		defer func() { _ = recover() }()
+		_ = c.gate().run(func() error { panic("the call failed in Go code") })
+	}()
+
+	// 3. check the breaker
+	if pos, until, _ := breakerAt(c.breaker); pos != breakerOpen || until.After(clock.t) {
+		t.Fatalf("after a panicking probe the breaker is %s until %s, want open with its window over", pos, until)
+	}
+	if probe, err := c.breaker.allow(); !probe || err != nil {
+		t.Fatalf("the call after a panicking probe was not the probe: probe %v, err %v", probe, err)
+	}
+}
