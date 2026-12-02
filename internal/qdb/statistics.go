@@ -25,8 +25,11 @@ var ErrNodeUnreachable = errors.New("qdb: node unreachable")
 func nodeError(err error) error {
 	// A direct connection is the binding's one statistics path that fails
 	// with a plain error, and every read after it fails with an ErrorType.
+	// The breaker's refusal passes through too, so the caller hears its
+	// Retry-After.
 	var e qdbapi.ErrorType
-	if err == nil || errors.As(err, &e) {
+	var open *BreakerOpenError
+	if err == nil || errors.As(err, &e) || errors.As(err, &open) {
 		return err
 	}
 	// The sentinel is not IsClusterUnavailable, so one down node does not

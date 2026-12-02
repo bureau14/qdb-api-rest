@@ -537,6 +537,22 @@ func TestOpenBreakerRefusesCalls(t *testing.T) {
 				t.Fatalf("want a *BreakerOpenError from the binding call, got %v", err)
 			}
 		})
+		t.Run("statistics", func(t *testing.T) {
+			clock := &testClock{t: time.Now()}
+			c := New(spec.Config(t), clock.now)
+			defer closeCluster(t, c)
+			u := userOf(spec)
+			warmPool(t, c, u)
+			setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
+
+			// The statistics path marks the binding's plain errors as an
+			// unreachable node, and the refusal must not become one.
+			_, err := c.Statistics(context.Background(), u)
+			var open *BreakerOpenError
+			if !errors.As(err, &open) {
+				t.Fatalf("want a *BreakerOpenError from the statistics call, got %v", err)
+			}
+		})
 		t.Run("dial", func(t *testing.T) {
 			clock := &testClock{t: time.Now()}
 			c := New(spec.Config(t), clock.now)
