@@ -711,8 +711,7 @@ convenience wrapper. The decisions:
 - **Circuit breaker, fail fast**: a breaker per cluster opens on
   consecutive connect or timeout failures. While it is open, each new
   call to the cluster fails immediately, and the request answers 503 with
-  `Retry-After`. A table read that started before it opened finishes its
-  fetches. Half-open probes test recovery. There is no hanging, no
+  `Retry-After`. Half-open probes test recovery. There is no hanging, no
   queueing onto a dead cluster and no goodput collapse.
 - **Bounds**: a QuasarDB call is bounded by the C API's own socket
   timeout (`cluster.timeout`), because `qdb-api-go` exposes no
