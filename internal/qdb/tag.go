@@ -26,14 +26,18 @@ func IsTagNotSet(err error) bool {
 // IsTableNotFound. It is never retried.
 func (c *Cluster) AttachTag(ctx context.Context, u User, name, tag string) error {
 	// No WithReadRetry, because only reads are safe to run twice.
-	return c.ObservedCall(ctx, u, OpAttachTag, func(s *Session) error { return s.session.Table(name).AttachTag(tag) })
+	return c.ObservedCall(ctx, u, OpAttachTag, func(s *Session) error {
+		return s.gate.run(func() error { return s.session.Table(name).AttachTag(tag) })
+	})
 }
 
 // DetachTag detaches the tag from the named entry as the user. A tag the
 // entry does not carry is IsTagNotSet, and an unknown entry is
 // IsTableNotFound. The tag's own entry stays. It is never retried.
 func (c *Cluster) DetachTag(ctx context.Context, u User, name, tag string) error {
-	return c.ObservedCall(ctx, u, OpDetachTag, func(s *Session) error { return s.session.Table(name).DetachTag(tag) })
+	return c.ObservedCall(ctx, u, OpDetachTag, func(s *Session) error {
+		return s.gate.run(func() error { return s.session.Table(name).DetachTag(tag) })
+	})
 }
 
 // Find answers the entry names a find expression matches, as the user, in
@@ -42,9 +46,11 @@ func (c *Cluster) DetachTag(ctx context.Context, u User, name, tag string) error
 func (c *Cluster) Find(ctx context.Context, u User, expr string) ([]string, error) {
 	var names []string
 	err := c.ObservedCall(ctx, u, OpFind, func(s *Session) error {
-		var err error
-		names, err = s.session.Find().ExecuteString(expr)
-		return err
+		return s.gate.run(func() error {
+			var err error
+			names, err = s.session.Find().ExecuteString(expr)
+			return err
+		})
 	}, WithReadRetry())
 	if err != nil {
 		return nil, err

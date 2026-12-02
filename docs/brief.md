@@ -709,10 +709,10 @@ convenience wrapper. The decisions:
   pools are LRU-evicted. The session id claim (Authentication) is a
   security handle, not a pool key.
 - **Circuit breaker, fail fast**: a breaker per cluster opens on
-  consecutive connect or timeout failures. While it is open, requests
-  fail immediately with 503 and `Retry-After`, and half-open probes test
-  recovery. There is no hanging, no queueing onto a dead cluster and no
-  goodput collapse.
+  consecutive connect or timeout failures. While it is open, every call
+  to the cluster fails immediately, and the request answers 503 with
+  `Retry-After`. Half-open probes test recovery. There is no hanging, no
+  queueing onto a dead cluster and no goodput collapse.
 - **Bounds**: a QuasarDB call is bounded by the C API's own socket
   timeout (`cluster.timeout`), because `qdb-api-go` exposes no
   `context.Context` plumbing and a blocking cgo call cannot be cancelled

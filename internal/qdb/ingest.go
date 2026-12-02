@@ -88,7 +88,7 @@ type Decode func(schemaOf model.SchemaOf) ([]model.TableBatch, error)
 // read without a column list. The binding's error for an unknown table
 // passes through unchanged, so IsTableNotFound classifies it.
 func (s *Session) schemaOf(name string) (*arrow.Schema, error) {
-	cols, err := s.session.Table(name).ColumnsInfo()
+	cols, err := s.columns(name)
 	if err != nil {
 		return nil, err
 	}

@@ -210,7 +210,7 @@ func TestAuthenticate(t *testing.T) {
 	}
 	// 4. The breaker stays closed, because a refusal is an answer from a
 	//    cluster that is up.
-	if _, ok := c.breaker.allow(); !ok {
+	if _, err := c.breaker.allow(); err != nil {
 		t.Fatal("a refused credential opened the breaker")
 	}
 

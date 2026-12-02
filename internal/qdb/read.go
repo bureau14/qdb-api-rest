@@ -129,21 +129,28 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 	// that has to decide a status (the HTTP handler) decides it before the
 	// first byte:
 	//
-	//  1. open the reader. The binding judges the range and the batch
-	//     size, and the cluster judges the table's existence;
-	//  2. fetch the table's columns, which is where an empty table's schema
-	//     comes from;
+	//  1. open the reader under the breaker. The binding judges the range
+	//     and the batch size, and the cluster judges the table's existence;
+	//  2. fetch the table's columns under the breaker, which is where an
+	//     empty table's schema comes from;
 	//  3. shape that schema under the options, which finds an unknown column;
-	//  4. run the sink over the lent batches. The reader closes after it.
+	//  4. run the sink over the lent batches, and hand the breaker a fetch
+	//     among them that found the cluster unavailable. The reader closes
+	//     after it.
 
 	// 1. open the reader
-	rd, err := qdbapi.NewReader(s.session, o.readerOptions(name))
+	var rd qdbapi.Reader
+	err := s.gate.run(func() error {
+		var err error
+		rd, err = qdbapi.NewReader(s.session, o.readerOptions(name))
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer rd.Close()
 	// 2. fetch the columns
-	cols, err := s.session.Table(name).ColumnsInfo()
+	cols, err := s.columns(name)
 	if err != nil {
 		return err
 	}
@@ -153,7 +160,14 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 		return err
 	}
 	// 4. run the sink
-	return sink(lent(rd.Arrow(), schema))
+	err = sink(lent(rd.Arrow(), schema))
+	// The reader's fetches run inside the sink, so their errors come back
+	// mixed with the sink's own, such as a client's broken pipe. Only an
+	// unavailable cluster is evidence about the cluster.
+	if qdbapi.IsClusterUnavailable(err) {
+		s.gate.feed(err)
+	}
+	return err
 }
 
 // Read reads the table as the user through the bulk reader and runs the

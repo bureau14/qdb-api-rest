@@ -32,11 +32,12 @@ func (s breakerState) String() string {
 	}
 }
 
-// breaker fails fast for a cluster that stops answering. It opens after
-// threshold consecutive failures that are evidence the cluster is
-// unreachable or too busy to answer. It half-opens after openFor to
-// admit one probe, and it closes again on a success. A call that the
-// cluster answers counts as a success, and a rejected request is an
+// breaker fails fast for a cluster that stops answering, one C API call at
+// a time. It opens after threshold consecutive failures that show the
+// cluster unreachable or too busy to answer. After openFor it admits one
+// call as the probe, whose result closes or reopens it. A probe that ends
+// without a result reopens it with the window already over. A call that
+// the cluster answers counts as a success, and a rejected request is an
 // answer: the cluster is healthy and the caller was wrong.
 type breaker struct {
 	mu        sync.Mutex
@@ -59,9 +60,20 @@ func (b *breaker) state() breakerState {
 	return b.pos
 }
 
-// allow reports whether a call may proceed and, when it may not, how long
-// until the breaker next admits one, which is always positive.
-func (b *breaker) allow() (time.Duration, bool) {
+// BreakerOpenError is the error of a C API call that the breaker refused.
+// The HTTP layer maps it to 503 with a Retry-After of RetryAfter.
+type BreakerOpenError struct {
+	RetryAfter time.Duration
+}
+
+func (e *BreakerOpenError) Error() string {
+	return fmt.Sprintf("qdb: circuit breaker open, retry after %s", e.RetryAfter)
+}
+
+// allow decides whether a call may proceed, and reports whether it is the
+// probe. It refuses a call with a *BreakerOpenError whose RetryAfter, the
+// time until the breaker can admit one, is always positive.
+func (b *breaker) allow() (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch b.pos {
@@ -69,19 +81,32 @@ func (b *breaker) allow() (time.Duration, bool) {
 		if remaining := b.openUntil.Sub(b.now()); remaining > 0 {
 			// The breaker is still open, so the call fails fast and the
 			// caller hears when to come back.
-			return remaining, false
+			return false, &BreakerOpenError{RetryAfter: remaining}
 		}
 		// The window has passed, so this caller becomes the probe.
 		b.pos = breakerHalfOpen
-		return 0, true
+		return true, nil
 	case breakerHalfOpen:
 		// A probe is in flight, so everyone else keeps failing fast. The
 		// next admission comes no sooner than the probe's verdict, so the
 		// caller hears a full window.
-		return b.openFor, false
+		return false, &BreakerOpenError{RetryAfter: b.openFor}
 	default:
 		// The breaker is closed, so every call proceeds.
-		return 0, true
+		return false, nil
+	}
+}
+
+// abandonProbe gives back a probe that ended without a result: a half-open
+// breaker reopens with its window already over, so the next call becomes
+// the probe. In any other state the probe already fed its result, and
+// nothing changes.
+func (b *breaker) abandonProbe() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pos == breakerHalfOpen {
+		b.pos = breakerOpen
+		b.openUntil = b.now()
 	}
 }
 
@@ -114,16 +139,6 @@ func (b *breaker) recordFailure() {
 		b.pos = breakerOpen
 		b.openUntil = b.now().Add(b.openFor)
 	}
-}
-
-// BreakerOpenError is returned by Call while the breaker is open. The HTTP
-// layer maps it to 503 with a Retry-After of RetryAfter.
-type BreakerOpenError struct {
-	RetryAfter time.Duration
-}
-
-func (e *BreakerOpenError) Error() string {
-	return fmt.Sprintf("qdb: circuit breaker open, retry after %s", e.RetryAfter)
 }
 
 // IsClusterUnavailable reports whether err means the cluster was
