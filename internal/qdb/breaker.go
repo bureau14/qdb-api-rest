@@ -32,17 +32,17 @@ func (s breakerState) String() string {
 	}
 }
 
-// breaker fails fast for a cluster that stops answering. The gate of
-// cluster.go asks it before each C API call and feeds it the call's result.
-// An unreachable or overloaded cluster is a failure, and any error the
-// cluster itself returns, such as a rejected query or refused credentials,
-// is a success, because the cluster answered. The breaker opens for
-// openFor, its window, after threshold consecutive failures. After the
-// window it admits one call as the probe, and the probe's result closes or
-// reopens it. A probe whose call panics or fails in Go before the network
-// is given back, which reopens the breaker with its window already over.
-// A call admitted before the breaker opened can still settle it while the
-// probe runs.
+// breaker fails fast for a cluster that stops answering. breakerGate, in
+// cluster.go, asks it before each C API call and feeds it the cluster's
+// answer. An unreachable or overloaded cluster is a failure, and any error
+// the cluster itself returns, such as a rejected query or refused
+// credentials, is a success, because the cluster answered. The breaker
+// opens for openFor, its window, after threshold consecutive failures.
+// After the window it admits one call as the probe, and the probe's result
+// closes or reopens it. A probe whose call ends without the cluster's
+// answer is given back, which reopens the breaker with its window already
+// over. A call admitted before the breaker opened can still close or
+// reopen it while the probe runs.
 type breaker struct {
 	mu        sync.Mutex
 	pos       breakerState
@@ -76,9 +76,9 @@ func (e *BreakerOpenError) Error() string {
 
 // allow decides whether a call may proceed. A nil error admits the call,
 // and probe says whether it is the half-open probe. It refuses a call with
-// a *BreakerOpenError whose RetryAfter, the time until the breaker can
-// admit one, is always positive, because configuration validation keeps
-// openFor positive.
+// a *BreakerOpenError whose RetryAfter, how long the caller should wait
+// before it tries again, is always positive, because configuration
+// validation keeps openFor positive.
 func (b *breaker) allow() (probe bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -95,7 +95,7 @@ func (b *breaker) allow() (probe bool, err error) {
 	case breakerHalfOpen:
 		// A probe is in flight, so everyone else keeps failing fast. A
 		// probe that fails reopens the breaker for a full window, so the
-		// caller hears the longest wait the probe can cause.
+		// caller hears a full window.
 		return false, &BreakerOpenError{RetryAfter: b.openFor}
 	default:
 		// The breaker is closed, so every call proceeds.
