@@ -126,17 +126,17 @@ func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) model
 // a column or the breaker. The sink's own error is returned unchanged.
 func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) error) error {
 	// Everything that can refuse the read runs before the sink, so a caller
-	// that has to decide a status (the HTTP handler) decides it before the
-	// first byte:
+	// that decides a status, such as the HTTP handler, decides it before
+	// the first byte.
 	//
-	//  1. open the reader under the breaker. The binding judges the range
-	//     and the batch size, and the cluster judges the table's existence;
-	//  2. fetch the table's columns under the breaker, which is where an
-	//     empty table's schema comes from;
-	//  3. shape that schema under the options, which finds an unknown column;
-	//  4. run the sink over the lent batches. When a fetch among them
-	//     finds the cluster unavailable, the breaker counts the failure.
-	//     The reader closes after it.
+	//  1. It opens the reader under the breaker. The binding judges the
+	//     range and the batch size, and the cluster judges whether the
+	//     table exists.
+	//  2. It fetches the table's columns under the breaker, because an
+	//     empty table's schema comes from them.
+	//  3. It shapes that schema under the options, which finds an unknown
+	//     column.
+	//  4. It runs the sink over the lent batches.
 
 	// 1. open the reader
 	var rd qdbapi.Reader
@@ -161,12 +161,10 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 	}
 	// 4. run the sink
 	err = sink(lent(rd.Arrow(), schema))
-	// The binding's reader makes its fetches inside the sink, where the
-	// gate cannot wrap them, so their errors come back mixed with the
-	// sink's own, such as a client's broken pipe. Only an unavailable
-	// cluster is evidence about the cluster. The open and the lookup
-	// already fed the cluster's answer, so a stream that succeeds adds
-	// nothing.
+	// The fetches run inside the sink, outside the gate, so their errors
+	// come mixed with the sink's own, such as a broken pipe to the client.
+	// The breaker hears only an unavailable cluster, because the open and
+	// the lookup already fed it the answer.
 	if qdbapi.IsClusterUnavailable(err) {
 		s.gate.feed(err)
 	}
