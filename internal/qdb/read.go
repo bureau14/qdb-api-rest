@@ -122,8 +122,8 @@ func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) model
 
 // Read reads the table through the bulk reader and hands its batches to
 // the sink, one per fetch. The next batch is fetched only when yield
-// returns. An error before the sink runs comes from the table, the range
-// or a column. The sink's own error is returned unchanged.
+// returns. An error before the sink runs comes from the table, the range,
+// a column or the breaker. The sink's own error is returned unchanged.
 func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) error) error {
 	// Everything that can refuse the read runs before the sink, so a caller
 	// that has to decide a status (the HTTP handler) decides it before the
@@ -164,7 +164,9 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 	// The binding's reader makes its fetches inside the sink, where the
 	// gate cannot wrap them, so their errors come back mixed with the
 	// sink's own, such as a client's broken pipe. Only an unavailable
-	// cluster is evidence about the cluster.
+	// cluster is evidence about the cluster. The open and the lookup
+	// already fed the cluster's answer, so a stream that succeeds adds
+	// nothing.
 	if qdbapi.IsClusterUnavailable(err) {
 		s.gate.feed(err)
 	}
