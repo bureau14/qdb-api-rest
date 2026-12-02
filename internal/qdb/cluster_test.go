@@ -447,8 +447,9 @@ func warmPool(t *testing.T, c *Cluster, u User) {
 	}
 }
 
-// TestCallHoldsNoProbeBeforeBindingCall: a closure that has made no C API
-// call yet holds no probe, so the breaker stays open with its window over.
+// TestCallHoldsNoProbeBeforeBindingCall checks that a closure that has made
+// no C API call yet holds no probe, so the breaker stays open with its
+// window over.
 func TestCallHoldsNoProbeBeforeBindingCall(t *testing.T) {
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		clock := &testClock{t: time.Now()}
@@ -474,8 +475,8 @@ func TestCallHoldsNoProbeBeforeBindingCall(t *testing.T) {
 	})
 }
 
-// TestProbeAnswerClosesBreaker: the probe's first C API call that the
-// cluster answers closes the breaker before the closure returns. A lookup
+// TestProbeAnswerClosesBreaker checks that the probe's first C API call
+// that the cluster answers closes the breaker before the closure returns. A lookup
 // of a table that does not exist is an answer, so the test needs no table.
 func TestProbeAnswerClosesBreaker(t *testing.T) {
 	missing := fmt.Sprintf("qdbtest_missing_%d", time.Now().UnixNano())
@@ -525,9 +526,9 @@ func TestProbeAnswerClosesBreaker(t *testing.T) {
 	})
 }
 
-// TestOpenBreakerRefusesCalls: while the window runs, the breaker refuses
-// a C API call on a leased session and refuses the dial of a pool with no
-// idle session.
+// TestOpenBreakerRefusesCalls checks that, while the window runs, the
+// breaker refuses a C API call on a leased session and refuses the dial of
+// a pool with no idle session.
 func TestOpenBreakerRefusesCalls(t *testing.T) {
 	// The statistics row goes through the path that marks the binding's
 	// plain errors as an unreachable node, and the refusal must not become
@@ -586,19 +587,20 @@ func TestOpenBreakerRefusesCalls(t *testing.T) {
 	})
 }
 
-// TestBudgetWaitHoldsNoProbe: a dial that waits for a budget unit has not
-// asked the breaker yet, so a caller that leaves during the wait leaves
-// the breaker open with its window over.
+// TestBudgetWaitHoldsNoProbe checks that a dial that waits for a budget
+// unit has not asked the breaker yet, so a caller that leaves during the
+// wait leaves the breaker open with its window over.
 func TestBudgetWaitHoldsNoProbe(t *testing.T) {
-	// The test takes the only budget unit itself, then ends the window and
-	// calls with a context that has already ended, so the pool's dial waits
-	// for the unit and returns the context's error before the handshake.
-	// The dial never reaches a cluster, so the test needs no qdbd.
+	// The test needs no qdbd, because the dial never reaches a cluster.
 	//
-	//  1. fill the budget;
-	//  2. end the window;
-	//  3. dial and leave;
-	//  4. check the breaker.
+	//  1. It takes the only budget unit itself, so the pool's dial has to
+	//     wait for one.
+	//  2. It ends the breaker's window, so the next gated call would be
+	//     the probe.
+	//  3. It calls with a context that has already ended, so the dial
+	//     returns the context's error from the budget wait, before the
+	//     handshake.
+	//  4. It checks that the breaker is still open with its window over.
 	cfg := config.Default()
 	// Configuration validation keeps the per-user cap within the budget.
 	cfg.Pool.MaxSessions, cfg.Pool.PerUserMax = 1, 1
@@ -627,9 +629,9 @@ func TestBudgetWaitHoldsNoProbe(t *testing.T) {
 	}
 }
 
-// TestReadStreamFeedsOnlyUnavailable: an error from the read's stream
-// reaches the breaker when it says the cluster is unavailable, and a
-// client's write error does not.
+// TestReadStreamFeedsOnlyUnavailable checks that an error from the read's
+// stream reaches the breaker when it says the cluster is unavailable, and
+// that a client's write error does not.
 func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
 	// ErrConnectionReset is what a fetch inside the stream returns for a
 	// lost cluster, and a plain error is what a broken pipe to the client
@@ -646,14 +648,11 @@ func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
-				// The sink sets the streak one below the threshold, because
-				// the reader's open and the column lookup before it fed
-				// successes that reset the streak.
-				//
-				//  1. create a table under a name no other test uses;
-				//  2. read it with a sink that sets the streak and returns the
-				//     row's error;
-				//  3. check the breaker.
+				//  1. It creates a table under a name no other test uses.
+				//  2. It reads the table with a sink that sets the streak one
+				//     below the threshold and returns the row's error.
+				//  3. It checks that only the unavailable cluster opened the
+				//     breaker.
 				c := New(spec.Config(t), nil)
 				defer closeCluster(t, c)
 				u := userOf(spec)
@@ -680,6 +679,8 @@ func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
 				// with no end, which is slow.
 				o := ReadOptions{BatchSize: 16, Start: time.Unix(0, 0), End: time.Unix(3600, 0)}
 				err := c.Read(ctx, u, name, o, func(model.Batches) error {
+					// The open and the column lookup fed successes that reset
+					// the streak, so the sink sets it again.
 					setBreaker(c.breaker, breakerClosed, time.Time{}, threshold-1)
 					return row.err
 				})
