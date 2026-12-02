@@ -56,8 +56,8 @@ type Cluster struct {
 	// returns, and a DuckDB call holds one for as long as it runs.
 	budget *budget
 	// breaker is the per-cluster circuit breaker. Each C API call of a
-	// user's session and each dial for a user pass it through the cluster's
-	// gate. The readiness probe does not.
+	// user's session, each user pool's dial and each login pass it through
+	// the cluster's gate. The readiness probe and instanceOf's dial do not.
 	breaker *breaker
 	// retries counts the second attempts of Call. The collector reads it.
 	retries atomic.Int64
@@ -197,7 +197,8 @@ type breakerGate struct {
 }
 
 // ungated is the gate of a call the breaker must not see: the readiness
-// probe's (ADR-0004) and the classification of a failed DuckDB attach.
+// probe's (ADR-0004), and the dial with which instanceOf asks the cluster
+// why a DuckDB attach failed.
 var ungated = breakerGate{}
 
 // gate returns the gate that puts a C API call under the cluster's breaker.
@@ -208,8 +209,9 @@ func (c *Cluster) gate() breakerGate {
 // fromCluster reports whether err is the cluster's own answer. The binding
 // reports the cluster's errors as an ErrorType. An error of another type
 // comes from a check in Go before the network, such as a reader's invalid
-// time range or a failed direct connection, and proves nothing about the
-// cluster.
+// time range, or from the statistics path's own connection to one node,
+// and proves nothing about the cluster. Every error that
+// qdbapi.IsClusterUnavailable matches is an ErrorType.
 func fromCluster(err error) bool {
 	var e qdbapi.ErrorType
 	return errors.As(err, &e)
@@ -234,19 +236,21 @@ func (g breakerGate) feed(err error) {
 
 // run makes one C API call under the breaker. It refuses the call with a
 // *BreakerOpenError while the breaker is open, and feeds the breaker the
-// cluster's answer. A probe whose call panics, or fails before it reaches
-// the cluster, gives itself back. An ungated gate only makes the call.
+// cluster's answer. When the call is the breaker's half-open probe and
+// panics or fails before it reaches the cluster, run gives the probe back,
+// so the next call becomes the probe at once. An ungated gate only makes
+// the call.
 func (g breakerGate) run(call func() error) error {
 	if g.cluster == nil {
 		return call()
 	}
 	// The breaker sees the call before and after it runs:
 	//
-	//  1. ask the breaker, and return its refusal before the call runs;
+	//  1. ask the breaker first, so a refused call never reaches the
+	//     cluster;
 	//  2. when the call is the probe, defer the give-back, which runs on
 	//     every exit, a panic included;
-	//  3. run the call, and feed the breaker its result when the result is
-	//     the cluster's answer.
+	//  3. run the call, and feed the breaker only the cluster's answer.
 
 	// 1. ask the breaker
 	probe, err := g.cluster.breaker.allow()
@@ -254,9 +258,9 @@ func (g breakerGate) run(call func() error) error {
 		return err
 	}
 	// 2. give back a probe that fed nothing
-	// The flag stays unset when the call panics or fails before it reaches
-	// the cluster. No C API call takes a context, so no other call ends
-	// without a result.
+	// Only a panic or a check in Go before the network leaves the flag
+	// unset. A C API call cannot be cancelled, because none takes a
+	// context, so every other call returns the cluster's answer.
 	fed := false
 	if probe {
 		defer func() {
@@ -276,16 +280,18 @@ func (g breakerGate) run(call func() error) error {
 
 // connect dials one session for the user. A budgeted dial takes a budget
 // unit first and holds it until the session's close returns. A dial that
-// fails gives its unit back at once. The handshake runs through g, the
-// cluster's gate for a dial for a user and ungated for one the breaker
-// must not see. On a secure cluster, a handshake that fails other than by
-// an unreachable cluster is ErrCredentialsRefused.
+// fails gives its unit back at once. g decides whether the handshake runs
+// under the breaker: the cluster's gate for a user pool's dial and a
+// login, ungated for the readiness probe and instanceOf. On a secure
+// cluster, a handshake that fails other than by an unreachable cluster is
+// ErrCredentialsRefused.
 func (c *Cluster) connect(ctx context.Context, u credentials, budgeted bool, g breakerGate) (qdbapi.Session, error) {
 	// A dial is three steps, and a failure at any of them leaves the
 	// budget as it found it:
 	//
 	//  1. a budgeted dial takes its unit first, outside the gate, so a
-	//     dial that waits for a unit holds no probe;
+	//     dial that waits for a unit cannot be the half-open probe while
+	//     it waits;
 	//  2. dial through the gate;
 	//  3. on a failed dial, give the unit back and classify a refusal.
 
@@ -387,7 +393,8 @@ func (c *Cluster) poolFor(u User) *qdbapi.SessionPool {
 // dialed itself. One goroutine uses a Session at a time. Each C API call
 // that a method starts runs through gate, so the breaker can refuse it and
 // hears its result. The bulk reader's fetches inside a read's sink run
-// outside the gate, and Read hands the breaker their failure.
+// outside the gate, and Read feeds the breaker their error only when it
+// shows the cluster unavailable.
 type Session struct {
 	session qdbapi.Session
 	gate    breakerGate
@@ -543,8 +550,8 @@ func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts
 	}
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		// f's C API calls pass the breaker one at a time, so f holds
-		// nothing while it talks to its own client.
+		// f's C API calls pass the breaker one at a time, so f is not the
+		// probe while it reads a request body or writes a response.
 		err = c.poolFor(u).Do(ctx, func(s qdbapi.Session) error { return f(newSession(s, c.gate())) })
 		// A second dial with refused credentials is refused the same way,
 		// although the binding calls the refusal's ErrInvalidReply
@@ -653,6 +660,8 @@ func (c *Cluster) Authenticate(ctx context.Context, u User) error {
 	if err != nil {
 		return err
 	}
+	// The session exists only to be closed, and a close is no call the
+	// breaker judges.
 	newSession(hdl, ungated).closeAsync()
 	return nil
 }
