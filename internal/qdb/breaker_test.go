@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
 	"github.com/bureau14/qdb-api-rest/internal/config"
@@ -193,6 +194,40 @@ func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
 	_, err := b.allow()
 	if open := refusal(err); open == nil || open.RetryAfter != time.Minute {
 		t.Fatalf("want a refusal with a hint of 1m during the probe, got %v", err)
+	}
+}
+
+// TestGateFeedsProbeResult: a probe's result closes or reopens the
+// breaker when the cluster gave it, and a probe that failed before the
+// network gives itself back.
+func TestGateFeedsProbeResult(t *testing.T) {
+	rows := []struct {
+		name string
+		err  error
+		want breakerState
+		// windowOver says that the breaker reopened with its window over,
+		// as a give-back leaves it.
+		windowOver bool
+	}{
+		{"answer", nil, breakerClosed, false},
+		{"unavailable cluster", qdbapi.ErrConnectionReset, breakerOpen, false},
+		{"check in Go", errors.New("invalid time range"), breakerOpen, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &testClock{t: time.Unix(0, 0)}
+			c := New(config.Default(), clock.now)
+			defer closeCluster(t, c)
+			setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
+
+			if err := c.gate().run(func() error { return row.err }); !errors.Is(err, row.err) {
+				t.Fatalf("want the call's error, got %v", err)
+			}
+			pos, until, _ := breakerAt(c.breaker)
+			if pos != row.want || (pos == breakerOpen && until.After(clock.t) == row.windowOver) {
+				t.Fatalf("after the probe the breaker is %s until %s, want %s with its window over: %v", pos, until, row.want, row.windowOver)
+			}
+		})
 	}
 }
 

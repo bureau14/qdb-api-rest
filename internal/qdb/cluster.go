@@ -224,8 +224,8 @@ func (g breakerGate) feed(err error) {
 
 // run makes one C API call under the breaker. It refuses the call with a
 // *BreakerOpenError while the breaker is open, and feeds the breaker the
-// call's result. A probe whose call panics gives itself back. An ungated
-// gate only makes the call.
+// cluster's answer. A probe whose call panics, or fails before it reaches
+// the cluster, gives itself back. An ungated gate only makes the call.
 func (g breakerGate) run(call func() error) error {
 	if g.cluster == nil {
 		return call()
@@ -235,7 +235,8 @@ func (g breakerGate) run(call func() error) error {
 	//  1. ask the breaker, and return its refusal before the call runs;
 	//  2. when the call is the probe, defer the give-back, which runs on
 	//     every exit, a panic included;
-	//  3. run the call and feed the breaker its result.
+	//  3. run the call, and feed the breaker its result when the result is
+	//     the cluster's answer.
 
 	// 1. ask the breaker
 	probe, err := g.cluster.breaker.allow()
@@ -243,8 +244,9 @@ func (g breakerGate) run(call func() error) error {
 		return err
 	}
 	// 2. give back a probe that fed nothing
-	// The flag stays unset only when the call panics, because no C API
-	// call takes a context and every call ends with a result.
+	// The flag stays unset when the call panics or fails before it reaches
+	// the cluster. No C API call takes a context, so no other call ends
+	// without a result.
 	fed := false
 	if probe {
 		defer func() {
@@ -255,8 +257,14 @@ func (g breakerGate) run(call func() error) error {
 	}
 	// 3. run and feed
 	err = call()
-	g.feed(err)
-	fed = true
+	// The binding reports the cluster's errors as an ErrorType. An error
+	// of another type comes from a check in Go before the network, such as
+	// a reader's invalid time range, and proves nothing about the cluster.
+	var answer qdbapi.ErrorType
+	if err == nil || errors.As(err, &answer) {
+		g.feed(err)
+		fed = true
+	}
 	return err
 }
 
