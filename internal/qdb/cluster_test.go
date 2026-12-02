@@ -429,3 +429,235 @@ func TestTableSchemas(t *testing.T) {
 		}
 	})
 }
+
+// warmPool runs one call that makes no binding call, so the user's pool
+// holds an idle session and the next call leases it without a dial.
+func warmPool(t *testing.T, c *Cluster, u User) {
+	t.Helper()
+	if err := c.Call(context.Background(), u, func(*Session) error { return nil }); err != nil {
+		t.Fatalf("warm the pool: %v", err)
+	}
+}
+
+// TestCallHoldsNoProbeBeforeBindingCall: a closure that has made no C API
+// call yet holds no probe, so the breaker stays open with its window over.
+func TestCallHoldsNoProbeBeforeBindingCall(t *testing.T) {
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		clock := &testClock{t: time.Now()}
+		c := New(spec.Config(t), clock.now)
+		defer closeCluster(t, c)
+		u := userOf(spec)
+		warmPool(t, c, u)
+		setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
+
+		err := c.Call(context.Background(), u, func(*Session) error {
+			// The leased session is the idle one, so no dial asked the
+			// breaker either.
+			if pos, until, _ := breakerAt(c.breaker); pos != breakerOpen || until.After(clock.t) {
+				t.Errorf("before any C API call the breaker is %s until %s, want open with its window over", pos, until)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("call: %v", err)
+		}
+	})
+}
+
+// TestProbeAnswerClosesBreaker: the probe's first C API call that the
+// cluster answers closes the breaker before the closure returns. A lookup
+// of a table that does not exist is an answer, so the test needs no table.
+func TestProbeAnswerClosesBreaker(t *testing.T) {
+	missing := fmt.Sprintf("qdbtest_missing_%d", time.Now().UnixNano())
+	calls := []struct {
+		name string
+		call func(s *Session) error
+	}{
+		{"query", func(s *Session) error {
+			rec, err := s.fetch("select * from " + missing)
+			if rec != nil {
+				rec.Release()
+			}
+			return err
+		}},
+		{"ingest lookup", func(s *Session) error {
+			_, err := s.schemaOf(missing)
+			return err
+		}},
+	}
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		for _, tc := range calls {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := &testClock{t: time.Now()}
+				c := New(spec.Config(t), clock.now)
+				defer closeCluster(t, c)
+				u := userOf(spec)
+				// The probe leases the idle session, so its dial cannot be
+				// the call that closes the breaker.
+				warmPool(t, c, u)
+				setBreaker(c.breaker, breakerOpen, clock.t, c.poolCfg.Breaker.Failures)
+
+				err := c.Call(context.Background(), u, func(s *Session) error {
+					// The cluster's not-found answer is the call's error.
+					_ = tc.call(s)
+					if pos := c.breaker.state(); pos != breakerClosed {
+						t.Errorf("after the probe's answer the breaker is %s, want closed", pos)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("call: %v", err)
+				}
+			})
+		}
+	})
+}
+
+// TestOpenBreakerRefusesCalls: while the window runs, the breaker refuses
+// a C API call on a leased session and refuses the dial of a pool with no
+// idle session.
+func TestOpenBreakerRefusesCalls(t *testing.T) {
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		t.Run("binding call", func(t *testing.T) {
+			clock := &testClock{t: time.Now()}
+			c := New(spec.Config(t), clock.now)
+			defer closeCluster(t, c)
+			u := userOf(spec)
+			// The refusal then comes from the binding call and not from a
+			// dial.
+			warmPool(t, c, u)
+			setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
+
+			err := c.Call(context.Background(), u, func(s *Session) error {
+				_, err := s.tables()
+				return err
+			})
+			var open *BreakerOpenError
+			if !errors.As(err, &open) {
+				t.Fatalf("want a *BreakerOpenError from the binding call, got %v", err)
+			}
+		})
+		t.Run("dial", func(t *testing.T) {
+			clock := &testClock{t: time.Now()}
+			c := New(spec.Config(t), clock.now)
+			defer closeCluster(t, c)
+			u := userOf(spec)
+			setBreaker(c.breaker, breakerOpen, clock.t.Add(time.Minute), c.poolCfg.Breaker.Failures)
+
+			err := c.Call(context.Background(), u, func(*Session) error { return nil })
+			var open *BreakerOpenError
+			if !errors.As(err, &open) {
+				t.Fatalf("want a *BreakerOpenError from the dial, got %v", err)
+			}
+			// No session came out of the refused dial.
+			if s := c.poolFor(u).Stats(); s.Idle != 0 || s.InUse != 0 || s.Dialed != 0 {
+				t.Fatalf("the refused dial left sessions behind: %+v", s)
+			}
+		})
+	})
+}
+
+// TestBudgetWaitHoldsNoProbe: a dial that waits for a budget unit has not
+// asked the breaker yet, so a caller that leaves during the wait leaves
+// the breaker open with its window over.
+func TestBudgetWaitHoldsNoProbe(t *testing.T) {
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		// The test takes the only budget unit itself, then ends the window
+		// and calls with a context that has already ended, so the pool's
+		// dial waits for the unit and returns the context's error before
+		// the handshake.
+		//
+		//  1. fill the budget;
+		//  2. end the window;
+		//  3. dial and leave;
+		//  4. check the breaker.
+		cfg := spec.Config(t)
+		cfg.Pool.MaxSessions, cfg.Pool.PerUserMax = 1, 1
+		clock := &testClock{t: time.Now()}
+		c := New(cfg, clock.now)
+		defer closeCluster(t, c)
+
+		// 1. fill the budget
+		if err := c.budget.acquire(context.Background()); err != nil {
+			t.Fatalf("take the unit: %v", err)
+		}
+		defer c.budget.release()
+		// 2. end the window
+		setBreaker(c.breaker, breakerOpen, clock.t, cfg.Pool.Breaker.Failures)
+		// 3. dial and leave
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := c.Call(ctx, userOf(spec), func(*Session) error { return nil }); !errors.Is(err, context.Canceled) {
+			t.Fatalf("want the caller's cancellation from the budget wait, got %v", err)
+		}
+		// 4. check the breaker
+		if pos, until, _ := breakerAt(c.breaker); pos != breakerOpen || until.After(clock.t) {
+			t.Fatalf("after a dial that left in the budget wait the breaker is %s until %s, want open with its window over", pos, until)
+		}
+	})
+}
+
+// TestReadStreamFeedsOnlyUnavailable: an error from the read's stream
+// reaches the breaker when it says the cluster is unavailable, and a
+// client's write error does not.
+func TestReadStreamFeedsOnlyUnavailable(t *testing.T) {
+	// ErrConnectionReset is what a fetch inside the stream returns for a
+	// lost cluster, and a plain error is what a broken pipe to the client
+	// looks like.
+	rows := []struct {
+		name string
+		err  error
+		// opens says that the breaker opens after the error.
+		opens bool
+	}{
+		{"unavailable cluster", qdbapi.ErrConnectionReset, true},
+		{"client write error", errors.New("write: broken pipe"), false},
+	}
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				// The sink sets the streak one below the threshold, because
+				// the reader's open and the column lookup before it fed
+				// successes that reset the streak.
+				//
+				//  1. create a table under a name no other test uses;
+				//  2. read it with a sink that sets the streak and returns the
+				//     row's error;
+				//  3. check the breaker.
+				c := New(spec.Config(t), nil)
+				defer closeCluster(t, c)
+				u := userOf(spec)
+				ctx := context.Background()
+				threshold := c.poolCfg.Breaker.Failures
+
+				// 1. create the table
+				name := fmt.Sprintf("qdbtest_readfeed_%d", time.Now().UnixNano())
+				if err := c.CreateTable(ctx, u, name, time.Hour, []Column{{Name: "v", Type: "double"}}); err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+
+				// 2. read with a failing sink
+				// The range is one shard, because a read of an empty table
+				// under no range probes every shard of a forever range.
+				o := ReadOptions{BatchSize: 16, Start: time.Unix(0, 0), End: time.Unix(3600, 0)}
+				err := c.Read(ctx, u, name, o, func(model.Batches) error {
+					setBreaker(c.breaker, breakerClosed, time.Time{}, threshold-1)
+					return row.err
+				})
+				if !errors.Is(err, row.err) {
+					t.Fatalf("want the sink's error, got %v", err)
+				}
+
+				// 3. check the breaker
+				pos, _, failures := breakerAt(c.breaker)
+				if row.opens && pos != breakerOpen {
+					t.Fatalf("after an unavailable cluster in the stream the breaker is %s, want open", pos)
+				}
+				if !row.opens && (pos != breakerClosed || failures != threshold-1) {
+					t.Fatalf("after a write error the breaker is %s with %d failures, want closed with %d", pos, failures, threshold-1)
+				}
+			})
+		}
+	})
+}
