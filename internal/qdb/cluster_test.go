@@ -187,34 +187,42 @@ func TestProbeAsOwnUser(t *testing.T) {
 // it leaves the breaker closed and creates no pool. The anonymous user
 // passes the insecure cluster.
 func TestAuthenticate(t *testing.T) {
+	// The test logs in twice on the secure cluster, checks what the two
+	// logins left behind, and then logs in once on the insecure cluster.
+	//
+	//  1. The secure cluster accepts the fixture's test user.
+	//  2. It refuses the same user with a wrong secret.
+	//  3. Neither login left a pool behind, because Authenticate dials
+	//     outside the user pools.
+	//  4. The breaker stays closed with no failure counted, because a
+	//     refusal is an answer from a cluster that is up.
+	//  5. The insecure cluster accepts the anonymous user.
 	c := New(qdbtest.Secure(t).Config(t), nil)
 	defer closeCluster(t, c)
 
-	// 1. The secure cluster accepts the fixture's test user.
+	// 1. accept the fixture user
 	ctx := context.Background()
 	u := userOf(qdbtest.Secure(t))
 	if err := c.Authenticate(ctx, u); err != nil {
 		t.Fatalf("the fixture user refused: %v", err)
 	}
-	// 2. It refuses the same user with a wrong secret. The secret is
-	//    base64 for "not-a-key", so it is well formed, and only the
-	//    cluster can reject it.
+	// 2. refuse a wrong secret
+	// The secret is base64 for "not-a-key", so it is well formed, and only
+	// the cluster can reject it.
 	err := c.Authenticate(ctx, User{Username: u.Username, SecretKey: "bm90LWEta2V5"})
 	if !errors.Is(err, ErrCredentialsRefused) || qdbapi.IsClusterUnavailable(err) {
 		t.Fatalf("want a refusal from a reachable cluster, got %v", err)
 	}
-	// 3. Neither login left a pool behind, because Authenticate dials
-	//    outside the user pools.
+	// 3. no pool left behind
 	if got := c.Stats(); got.Users != 0 {
 		t.Fatalf("a login left %d pool(s) behind", got.Users)
 	}
-	// 4. The breaker stays closed with no failure counted, because a
-	//    refusal is an answer from a cluster that is up.
+	// 4. the breaker unfed
 	if pos, _, failures := breakerAt(c.breaker); pos != breakerClosed || failures != 0 {
 		t.Fatalf("a refused credential fed the breaker: state %s, failures %d", pos, failures)
 	}
 
-	// 5. The insecure cluster accepts the anonymous user.
+	// 5. accept the anonymous user
 	i := New(qdbtest.Insecure().Config(t), nil)
 	defer closeCluster(t, i)
 	if err := i.Authenticate(ctx, anonymous); err != nil {
