@@ -74,9 +74,9 @@ func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
 	// took, so each check compares the breaker with values it built and
 	// not with a second copy of the breaker's logic.
 	//
-	//  1. build a breaker on a clock that only the test advances;
-	//  2. run each action, update what the test knows, and hand the step
-	//     to the check.
+	//  1. It builds a breaker on a clock that only the test advances.
+	//  2. It runs each action, updates what the test knows, and hands the
+	//     step to the check.
 
 	// 1. build the breaker
 	// A small threshold and a window of whole seconds let a sequence of a
@@ -152,6 +152,9 @@ func TestBreakerRefusesDuringProbeWithFullWindow(t *testing.T) {
 			if s.probeWaited && open.RetryAfter != s.window {
 				t.Fatalf("refused during a probe with a hint of %s, want the window %s", open.RetryAfter, s.window)
 			}
+			// An open breaker refuses with what remains of its window, and a
+			// breaker with a probe in flight refuses with the whole window, so
+			// no hint exceeds the window.
 			if open.RetryAfter <= 0 || open.RetryAfter > s.window {
 				t.Fatalf("refused with a hint of %s, want one in (0, %s]", open.RetryAfter, s.window)
 			}
@@ -181,11 +184,9 @@ func TestBreakerReopensAfterGiveBack(t *testing.T) {
 func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		runBreaker(t, func(t *rapid.T, s breakerStep) {
-			// The breaker opens only once the streak reaches the threshold,
-			// a failed probe included, and only a success resets the
-			// streak. The test's count also counts a failed probe, which
-			// the breaker leaves out, but only after the count has reached
-			// the threshold, so below it the two counts agree.
+			// The test's count also counts a failed probe, which the breaker
+			// leaves out, but only once the count has reached the threshold,
+			// so below it the two counts agree.
 			if s.action == actAdmit && s.failures < s.threshold && (s.err != nil || s.probe) {
 				t.Fatalf("%d failures of %d refused or probed a call: %v", s.failures, s.threshold, s.err)
 			}
@@ -211,9 +212,9 @@ func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
 	}
 }
 
-// TestGateFeedsProbeResult: a probe's result closes or reopens the
-// breaker when the cluster gave it, and a probe that failed before the
-// network gives itself back.
+// TestGateFeedsProbeResult checks that a probe's result closes or reopens
+// the breaker when the cluster gave it, and that a probe that failed
+// before the network gives itself back.
 func TestGateFeedsProbeResult(t *testing.T) {
 	rows := []struct {
 		name string
@@ -254,10 +255,11 @@ func TestGateGivesBackAPanickingProbe(t *testing.T) {
 	// The cluster dials nothing, because the gate runs a closure and not
 	// the binding.
 	//
-	//  1. end the breaker's window, so the next gated call is the probe;
-	//  2. run a gated call that panics, and recover the panic;
-	//  3. check that the breaker reopened with its window over and that
-	//     the next admission is the probe.
+	//  1. It ends the breaker's window, so the next gated call is the
+	//     probe.
+	//  2. It runs a gated call that panics and recovers the panic.
+	//  3. It checks that the breaker reopened with its window over and
+	//     that the next admission is the probe.
 	clock := &testClock{t: time.Unix(0, 0)}
 	c := New(config.Default(), clock.now)
 	defer closeCluster(t, c)
