@@ -163,11 +163,8 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 	err = sink(lent(rd.Arrow(), schema))
 	// The fetches run inside the sink, outside the gate, so their errors
 	// come mixed with the sink's own, such as a broken pipe to the client.
-	// The breaker hears only an unavailable cluster, because the open and
-	// the lookup already fed it the answer.
-	if qdbapi.IsClusterUnavailable(err) {
-		s.gate.feed(err)
-	}
+	// Only an unavailable cluster counts as a failure here.
+	s.gate.recordUnavailable(err)
 	return err
 }
 

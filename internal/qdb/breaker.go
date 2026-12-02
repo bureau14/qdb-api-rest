@@ -33,13 +33,15 @@ func (s breakerState) String() string {
 }
 
 // breaker fails fast for a cluster that stops answering. breakerGate, in
-// cluster.go, asks it before each C API call and feeds it the cluster's
-// answer. The breaker opens for openFor, its window, after threshold
-// consecutive failures. After the window it admits one call as the probe,
-// and the probe's result closes or reopens it. A probe whose call ends
-// without the cluster's answer is given back, which reopens the breaker
-// with its window already over. A call admitted before the breaker opened
-// can still close or reopen it while the probe runs.
+// cluster.go, asks it before each C API call, counts each call that found
+// the cluster unavailable, and resets the count when a whole request got
+// the cluster's answer. The breaker opens for openFor, its window, after
+// threshold failures with no answered request between them. After the
+// window it admits one call as the probe. The probe's answer closes the
+// breaker, and its failure reopens it. A probe whose call ends without the
+// cluster's answer is given back, which reopens the breaker with its
+// window already over. A call admitted before the breaker opened can still
+// reopen it while the probe runs.
 type breaker struct {
 	mu        sync.Mutex
 	pos       breakerState
@@ -114,14 +116,25 @@ func (b *breaker) giveBackProbe() {
 	}
 }
 
-// recordSuccess closes the breaker whatever its state and forgets the
-// failure streak, because a call the cluster answered proves the cluster
-// is healthy. That call is the half-open probe, or any call while closed.
+// recordSuccess closes the breaker and forgets the failure streak. The
+// gate calls it when the half-open probe got the cluster's answer.
 func (b *breaker) recordSuccess() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pos = breakerClosed
 	b.failures = 0
+}
+
+// forgetFailures resets the failure streak of a closed breaker. The gate
+// calls it when a whole request got the cluster's answer. An open or
+// half-open breaker waits for its probe, so it stays as it is, even for a
+// request admitted before it opened.
+func (b *breaker) forgetFailures() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pos == breakerClosed {
+		b.failures = 0
+	}
 }
 
 // recordFailure counts one cluster-unavailable failure.

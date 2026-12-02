@@ -216,29 +216,36 @@ func fromCluster(err error) bool {
 	return errors.As(err, &e)
 }
 
-// feed tells the breaker what one C API call proved. An ungated gate does
-// nothing.
-func (g breakerGate) feed(err error) {
-	if g.cluster == nil {
-		return
-	}
-	// Only an unreachable cluster is a failure.
-	if qdbapi.IsClusterUnavailable(err) {
+// recordUnavailable counts err as a failure when it says the cluster was
+// unavailable, and does nothing otherwise. An ungated gate does nothing.
+func (g breakerGate) recordUnavailable(err error) {
+	if g.cluster != nil && qdbapi.IsClusterUnavailable(err) {
 		g.cluster.breaker.recordFailure()
+	}
+}
+
+// settle tells the breaker how a whole request ended. A request that got
+// the cluster's answer resets the failure streak, whatever the answer
+// said, because a rejected request and a refused credential are answers.
+// An unavailable cluster, a breaker refusal and an error the cluster did
+// not give, such as a client's broken pipe, change nothing. An ungated
+// gate does nothing.
+func (g breakerGate) settle(err error) {
+	if g.cluster == nil || qdbapi.IsClusterUnavailable(err) {
 		return
 	}
-	// A nil error or an answer means the cluster is up, whatever the
-	// answer said. A rejected request and a refused credential are
-	// answers.
-	g.cluster.breaker.recordSuccess()
+	if err == nil || fromCluster(err) {
+		g.cluster.breaker.forgetFailures()
+	}
 }
 
 // run makes one C API call under the breaker. It refuses the call with a
 // *BreakerOpenError while the breaker is open or its probe is in flight,
-// and feeds the breaker the cluster's answer. When the call is the
-// breaker's half-open probe and panics or fails before it reaches the
-// cluster, run gives the probe back, so the next call becomes the probe at
-// once. An ungated gate only makes the call.
+// and counts the call as a failure when the cluster was unavailable. An
+// answer closes the breaker only when the call is the half-open probe.
+// When the probe panics or fails before it reaches the cluster, run gives
+// it back, so the next call becomes the probe at once. An ungated gate
+// only makes the call.
 func (g breakerGate) run(call func() error) error {
 	if g.cluster == nil {
 		return call()
@@ -249,7 +256,10 @@ func (g breakerGate) run(call func() error) error {
 	//     cluster.
 	//  2. When the call is the probe, it defers the give-back, which runs
 	//     on every exit, a panic included.
-	//  3. It runs the call and feeds the breaker only the cluster's answer.
+	//  3. It runs the call. A failure always counts. An answer counts only
+	//     for the probe, because a request can answer cheap calls and still
+	//     fail, and settle resets the streak once the whole request is
+	//     answered.
 
 	// 1. ask the breaker
 	probe, err := g.cluster.breaker.allow()
@@ -268,10 +278,14 @@ func (g breakerGate) run(call func() error) error {
 			}
 		}()
 	}
-	// 3. run and feed
+	// 3. run and record
 	err = call()
-	if err == nil || fromCluster(err) {
-		g.feed(err)
+	switch {
+	case qdbapi.IsClusterUnavailable(err):
+		g.cluster.breaker.recordFailure()
+		fed = true
+	case probe && (err == nil || fromCluster(err)):
+		g.cluster.breaker.recordSuccess()
 		fed = true
 	}
 	return err
@@ -539,7 +553,9 @@ func (c *Cluster) observeCall(op Operation, u User, d time.Duration, err error) 
 // Call runs f on a session authenticated as u. Each C API call that f or
 // the session's dial makes returns a *BreakerOpenError while the breaker
 // refuses calls. WithReadRetry allows one retry of an idempotent read.
-// Call records no duration, and ObservedCall is the variant that does.
+// A request that ends with the cluster's answer resets the breaker's
+// failure streak. Call records no duration, and ObservedCall is the
+// variant that does.
 func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts ...CallOption) error {
 	var cc callConfig
 	for _, opt := range opts {
@@ -554,13 +570,14 @@ func (c *Cluster) Call(ctx context.Context, u User, f func(*Session) error, opts
 		// is refused again. A breaker refusal and the caller's cancellation
 		// are not the binding's errors, so IsRetryable rejects them.
 		if !cc.retry || !qdbapi.IsRetryable(err) || errors.Is(err, ErrCredentialsRefused) {
-			return err
+			break
 		}
 		cc.retry = false
 		// The cluster counts the retry, because internal/qdb reads no
 		// metrics from the context.
 		c.retries.Add(1)
 	}
+	c.gate().settle(err)
 	return err
 }
 
@@ -644,14 +661,16 @@ func (c *Cluster) Describe(ctx context.Context, u User, q string, opts ...CallOp
 
 // Authenticate checks the user's credentials with one direct dial outside
 // the user pools. A pool keeps the credentials it was created with, so a
-// lease could only confirm those. The handshake runs under the breaker. On
-// a secure cluster, a refused dial is ErrCredentialsRefused. An
+// lease could only confirm those. The handshake runs under the breaker,
+// and its answer resets the breaker's failure streak as a request's does.
+// On a secure cluster, a refused dial is ErrCredentialsRefused. An
 // unreachable cluster is IsClusterUnavailable, and an open breaker is a
 // *BreakerOpenError.
 func (c *Cluster) Authenticate(ctx context.Context, u User) error {
 	// The budget does not count the dial, because the session lives for
 	// one handshake and closes on its own goroutine.
 	hdl, err := c.connect(ctx, u.credentials(), false, c.gate())
+	c.gate().settle(err)
 	if err != nil {
 		return err
 	}
