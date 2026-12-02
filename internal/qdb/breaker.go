@@ -60,7 +60,7 @@ func (b *breaker) state() breakerState {
 }
 
 // allow reports whether a call may proceed and, when it may not, how long
-// until the breaker next admits one.
+// until the breaker next admits one, which is always positive.
 func (b *breaker) allow() (time.Duration, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -76,8 +76,9 @@ func (b *breaker) allow() (time.Duration, bool) {
 		return 0, true
 	case breakerHalfOpen:
 		// A probe is in flight, so everyone else keeps failing fast. The
-		// hint is what is left of the window, which is zero or less by now.
-		return b.openUntil.Sub(b.now()), false
+		// next admission comes no sooner than the probe's verdict, so the
+		// caller hears a full window.
+		return b.openFor, false
 	default:
 		// The breaker is closed, so every call proceeds.
 		return 0, true
