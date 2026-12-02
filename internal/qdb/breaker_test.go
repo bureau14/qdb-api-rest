@@ -98,6 +98,8 @@ func runBreaker(t *rapid.T, check func(t *rapid.T, s breakerStep)) {
 			s.probe, s.err = b.allow()
 			probeWaits = probeWaits || s.probe
 		case actSuccess:
+			// Any recorded result moves a half-open breaker, whichever call
+			// fed it, so the test's probe no longer holds the breaker.
 			b.recordSuccess()
 			probeWaits, failures = false, 0
 		case actFailure:
@@ -179,9 +181,9 @@ func TestBreakerReopensAfterGiveBack(t *testing.T) {
 func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		runBreaker(t, func(t *rapid.T, s breakerStep) {
-			// Every way to open the breaker, the half-open probe included,
-			// starts from a streak at the threshold, and only a success ends
-			// a streak. The test's count also counts a failed probe, which
+			// The breaker opens only once the streak reaches the threshold,
+			// a failed probe included, and only a success resets the
+			// streak. The test's count also counts a failed probe, which
 			// the breaker leaves out, but only after the count has reached
 			// the threshold, so below it the two counts agree.
 			if s.action == actAdmit && s.failures < s.threshold && (s.err != nil || s.probe) {
@@ -191,8 +193,8 @@ func TestBreakerOpensOnlyAtThreshold(t *testing.T) {
 	})
 }
 
-// TestBreakerHintDuringProbeIsOpenFor pins the exact hint of the defect
-// where a call refused during a probe heard a wait of zero or less.
+// TestBreakerHintDuringProbeIsOpenFor pins the wait that a call refused
+// during a probe hears, the full window, as a case of its own.
 func TestBreakerHintDuringProbeIsOpenFor(t *testing.T) {
 	clock := &testClock{t: time.Unix(0, 0)}
 	b := newBreaker(1, time.Minute, clock.now)
