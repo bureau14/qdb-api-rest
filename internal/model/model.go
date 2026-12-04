@@ -201,10 +201,8 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 		for rec, err := range src {
 			// 1. pass an error through
 			if err != nil {
-				if !yield(rec, err) {
-					return
-				}
-				continue
+				yield(rec, err)
+				return
 			}
 
 			// 2. pass through what fits
