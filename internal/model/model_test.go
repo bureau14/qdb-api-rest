@@ -243,7 +243,9 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 }
 
 // bodyBytes returns the length of the body of the IPC message that
-// carries rec, as the Flight writer of DoGet encodes it: its buffers with
+// carries rec, as the Flight writer of DoGet encodes it. Only the tests of
+// the package import the IPC writer, because the package itself knows no
+// wire format. The body holds the buffers with
 // their padding, without the metadata in front of them. A dictionary
 // column adds only its indices, because the writer sends the dictionary's
 // values in a message of their own. The writer pads a buffer of a sliced
@@ -475,8 +477,9 @@ func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 	// The map column has the most buffers, eight, and two of them hold
 	// offsets. The slack allows one more offset of up to 8 bytes, the width
 	// of a large offset, per offset buffer, and the 63 bytes after each
-	// buffer that bodyBytes gives as the most the writer adds. A sliced
-	// column gets at most 7 of them, so the slack is an upper bound.
+	// buffer that bodyBytes gives as the most the writer adds. The writer
+	// pads each buffer of a sliced column to 8 bytes, so it adds at most 7
+	// bytes there, and the slack is an upper bound.
 	const slack = 2*8 + 8*63
 	// 1000 rows make an undercount of one byte per row exceed the slack.
 	const rows, skip = 1000, 7
