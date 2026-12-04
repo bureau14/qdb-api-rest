@@ -67,7 +67,8 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 }
 
 // Weigh returns the weight of each row of a batch, in row order. Rebatch
-// keeps the total weight of each batch it yields within its bound.
+// keeps the total weight of each batch it yields within its bound, except
+// a batch of one row that alone weighs more.
 type Weigh func(arrow.RecordBatch) []int64
 
 // WeighOne weighs every row 1, so Rebatch cuts by row count.
@@ -96,9 +97,9 @@ func offsetBytes(dt arrow.DataType) int64 {
 // rows of arr from start up to end, end excluded as in NewSlice. Rows count
 // from the first row of arr, which may itself be a slice.
 func valueBytes(arr arrow.Array, start, end int) int64 {
-	// A chain of independent cases over the layout of the column, each
-	// exact for the rows it measures. The fallback comes last, because it
-	// estimates.
+	// The function tests independent cases over the layout of the column,
+	// and each case is exact for the rows it measures. The fallback comes
+	// last, because it estimates.
 	n := int64(end - start)
 	if n == 0 {
 		return 0
@@ -124,9 +125,9 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 			total += valueBytes(a.Field(i), start, end)
 		}
 		return total
-	// A row carries a one-byte type id and its row in every child. The
-	// children of a sparse union are sliced to the union's rows, as the
-	// children of a struct are.
+	// DuckDB answers a UNION as a sparse union. A row carries a one-byte
+	// type id and its row in every child, because the children are sliced
+	// to the union's rows, as the children of a struct are.
 	case *array.SparseUnion:
 		total := n
 		for i := range a.NumFields() {
@@ -134,10 +135,10 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 		}
 		return total
 	}
-	// A dictionary column is fixed width too: a row carries its index, and
-	// the dictionary's values go out once in a message of their own.
-	// WeighValueBytes measures one row at a time, so a boolean row counts a
-	// whole byte, which overstates it.
+	// A dictionary column is fixed width too, because a row carries only
+	// its index. The dictionary's values go out once in a message of their
+	// own. WeighValueBytes measures one row at a time, so a boolean row
+	// counts a whole byte, which overstates it.
 	if fw, ok := arr.DataType().(arrow.FixedWidthDataType); ok {
 		return (n*int64(fw.BitWidth()) + 7) / 8
 	}
@@ -167,8 +168,7 @@ func WeighValueBytes(rec arrow.RecordBatch) []int64 {
 // row start and whose weights w sum to at most max. The slice always holds
 // the row at start, even when that row alone weighs more.
 func cutEnd(w []int64, start int, max int64) int {
-	// The first row is taken whatever it weighs, so a heavy row goes out
-	// alone and the caller's walk always advances.
+	// Taking the first row keeps the caller's walk advancing.
 	end, total := start+1, w[start]
 	for end < len(w) && total+w[end] <= max {
 		total += w[end]
