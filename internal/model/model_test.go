@@ -244,7 +244,7 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 // bodyBytes returns the length of the body of the IPC message that
 // carries rec, as the Flight writer of DoGet encodes it: its buffers with
 // their padding, without the metadata in front of them.
-func bodyBytes(t *rapid.T, rec arrow.RecordBatch) int64 {
+func bodyBytes(t interface{ Fatal(...any) }, rec arrow.RecordBatch) int64 {
 	p, err := ipc.GetRecordBatchPayload(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -438,6 +438,88 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 			rec.Release()
 			if !slices.Equal(counts, r.want) || through != r.through {
 				t.Fatalf("max %d: want batches of %v rows, the source passed through %v, got %v and %v", max, r.want, r.through, counts, through)
+			}
+			mem.AssertSize(t, 0)
+		})
+	}
+}
+
+// layoutColumn returns a column of n rows of type dt, allocated from mem,
+// whose rows are the JSON values that cell returns for 0 to n-1. The
+// caller releases it.
+func layoutColumn(t *testing.T, mem memory.Allocator, dt arrow.DataType, n int, cell func(i int) string) arrow.Array {
+	t.Helper()
+	cells := make([]string, n)
+	for i := range n {
+		cells[i] = cell(i)
+	}
+	arr, _, err := array.FromJSON(mem, dt, strings.NewReader("["+strings.Join(cells, ",")+"]"))
+	if err != nil {
+		t.Fatalf("%s: %v", dt, err)
+	}
+	return arr
+}
+
+// TestWeighValueBytesTracksIPCBodyPerLayout checks, for each Arrow layout
+// an engine answers, that WeighValueBytes of a sliced column weighs the
+// IPC body the writer sends for it, short of it by at most the body's
+// slack, and that a layout it overstates weighs at least the body.
+func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
+	// One more offset per offset buffer and up to 63 bytes after each
+	// buffer, as in TestRebatchValueBytesSlicesRowsInOrder, for at most
+	// four offset buffers and twelve buffers in one of these columns.
+	const slack = 4*8 + 12*63
+	// 1000 rows make an undercount of one byte per row exceed the slack.
+	const rows, skip = 1000, 7
+	str := func(i int) string { return `"` + strings.Repeat("s", i%13) + `"` }
+	layouts := []struct {
+		name string
+		dt   arrow.DataType
+		cell func(i int) string
+		// exact is false for a layout that WeighValueBytes overstates on
+		// purpose, such as a boolean, which weighs a byte per row.
+		exact bool
+	}{
+		{"boolean", arrow.FixedWidthTypes.Boolean, func(i int) string { return strconv.FormatBool(i%3 == 0) }, false},
+		{"decimal128", &arrow.Decimal128Type{Precision: 38, Scale: 2}, func(i int) string { return `"` + strconv.Itoa(i) + `.25"` }, true},
+		{"large string", arrow.BinaryTypes.LargeString, str, true},
+		{"large list", arrow.LargeListOf(arrow.PrimitiveTypes.Int32), func(i int) string { return "[" + strings.Repeat("1,", i%5) + "2]" }, true},
+		{"fixed-size list", arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int32), func(i int) string { return "[1,2,3]" }, true},
+		{"map", arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int64), func(i int) string {
+			return `[{"key":` + str(i) + `,"value":` + strconv.Itoa(i) + `}]`
+		}, true},
+		{"struct", arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "b", Type: arrow.BinaryTypes.String},
+		), func(i int) string { return `{"a":` + strconv.Itoa(i) + `,"b":` + str(i) + `}` }, true},
+		{"sparse union", arrow.SparseUnionOf([]arrow.Field{
+			{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+			{Name: "b", Type: arrow.BinaryTypes.String},
+		}, []arrow.UnionTypeCode{0, 1}), func(i int) string {
+			if i%2 == 0 {
+				return `[0,` + strconv.Itoa(i) + `]`
+			}
+			return `[1,` + str(i) + `]`
+		}, true},
+		{"dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, str, true},
+	}
+	for _, l := range layouts {
+		t.Run(l.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			col := layoutColumn(t, mem, l.dt, rows+skip, l.cell)
+			sc := arrow.NewSchema([]arrow.Field{{Name: "c", Type: l.dt}}, nil)
+			full := array.NewRecordBatch(sc, []arrow.Array{col}, int64(rows+skip))
+			col.Release()
+			// The slice starts past the first rows, so a measure that reads
+			// from the parent's first row gets other rows' sizes.
+			rec := full.NewSlice(skip, rows+skip)
+			full.Release()
+			weight, body := sum(WeighValueBytes(rec)), bodyBytes(t, rec)
+			rec.Release()
+			// An exact layout lies within the slack under the body, and a
+			// layout overstated on purpose must not fall under the body.
+			if (l.exact && (weight > body || weight < body-slack)) || (!l.exact && weight < body) {
+				t.Fatalf("%d rows weigh %d in a body of %d bytes", rows, weight, body)
 			}
 			mem.AssertSize(t, 0)
 		})
