@@ -241,19 +241,23 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// messageBytes returns the length of the IPC message that carries rec, as
-// the Flight writer of DoGet encodes it.
-func messageBytes(t *rapid.T, rec arrow.RecordBatch) int64 {
+// bodyBytes returns the length of the body of the IPC message that
+// carries rec, as the Flight writer of DoGet encodes it: its buffers with
+// their padding, without the metadata in front of them.
+func bodyBytes(t *rapid.T, rec arrow.RecordBatch) int64 {
 	p, err := ipc.GetRecordBatchPayload(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Release()
 	var c byteCounter
-	if _, err := p.WritePayload(&c); err != nil {
+	// WritePayload counts only the metadata it wrote, and the counter sees
+	// the body too.
+	meta, err := p.WritePayload(&c)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return int64(c)
+	return int64(c) - int64(meta)
 }
 
 // sum returns the total of the weights w.
@@ -282,17 +286,19 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 	//    the single-row case is drawn too.
 	// 2. It consumes the sequence through a checked allocator, which at each
 	//    batch holds the source's one live batch and nothing more. It
-	//    records each batch's weight, message length and row numbers while
-	//    the batch is lent.
+	//    records each batch's weight, body length and row numbers while the
+	//    batch is lent.
 	// 3. It checks that each batch weighs at most max unless it is one row,
-	//    that the weight is at most the message length and short of it by
-	//    less than the headroom, that the row numbers count up from 0, and
-	//    that a drawn error comes last.
+	//    that the weight is at most the body length and short of it by less
+	//    than the slack, that the row numbers count up from 0, and that a
+	//    drawn error comes last.
 	// 4. After the sequence ends, the checked allocator holds no bytes.
 
-	// The Flight server leaves 1 MiB under gRPC's 4 MiB message limit for
-	// the bytes that WeighValueBytes does not count.
-	const headroom = 1 << 20
+	// The body holds what WeighValueBytes leaves out: one more offset in
+	// each of the three offset buffers of a wide batch, and up to 63 bytes
+	// after each of its ten buffers, because the IPC writer sends a buffer
+	// up to its length rounded to 64 bytes when that much is allocated.
+	const slack = 3*4 + 10*63
 	rapid.Check(t, func(t *rapid.T) {
 		// 1. draw the cells
 		row := rapid.Custom(func(t *rapid.T) wideRow {
@@ -316,7 +322,7 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 		// 2. consume the sequence
 		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 		type seen struct {
-			rows, weight, message int64
+			rows, weight, body int64
 		}
 		var batches []seen
 		var numbers []int64
@@ -343,7 +349,7 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 			if mem.CurrentAlloc() != held {
 				t.Fatalf("%d bytes held at a batch, the source holds %d", mem.CurrentAlloc(), held)
 			}
-			batches = append(batches, seen{rec.NumRows(), sum(WeighValueBytes(rec)), messageBytes(t, rec)})
+			batches = append(batches, seen{rec.NumRows(), sum(WeighValueBytes(rec)), bodyBytes(t, rec)})
 			strs := rec.Column(1).(*array.String)
 			for i, n := range rec.Column(0).(*array.Int64).Int64Values() {
 				// The string starts with the row number, so a string column
@@ -363,8 +369,8 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 			if b.weight > max && b.rows > 1 {
 				t.Fatalf("max %d: batch %d of %d rows weighs %d", max, i, b.rows, b.weight)
 			}
-			if b.weight > b.message || b.message-b.weight >= headroom {
-				t.Fatalf("batch %d weighs %d in a message of %d bytes", i, b.weight, b.message)
+			if b.weight > b.body || b.body-b.weight > slack {
+				t.Fatalf("batch %d weighs %d in a body of %d bytes", i, b.weight, b.body)
 			}
 		}
 		for i, n := range numbers {
