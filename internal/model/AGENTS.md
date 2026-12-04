@@ -20,9 +20,10 @@ Scope: the neutral table representation. Package-wide Go rules:
   name, and `MaxBatchSize` is the largest.
 - Every result is a `Batches`, a sequence of lent record batches that is
   never empty. Its doc comment holds the lending rules.
-- `Rebatch` cuts the batches of any `Batches` into zero-copy slices whose
-  rows stay within a bound under a weight function. `WeighOne` makes the
-  bound a row count, and `WeighValueBytes` makes it the bytes an IPC
-  message carries. It lives here because it is pure Arrow, and
-  `internal/query` and `internal/flightsql` call it on results of
-  `internal/qdb`.
+- `Rebatch` cuts each batch of any `Batches` that weighs more than a bound
+  under a weight function into zero-copy slices within the bound. A
+  single row that alone weighs more goes out on its own. `WeighOne` makes
+  the bound a row count, and `WeighValueBytes` makes it the value bytes of
+  an IPC message, without its bitmaps, padding and metadata. It lives here
+  because it is pure Arrow. `internal/query` calls it on every result, and
+  `internal/flightsql` on what it writes to the Flight wire.
