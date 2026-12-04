@@ -403,14 +403,18 @@ func TestTableSchemas(t *testing.T) {
 		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
 		// 2. list the admitted table
-		// The predicate drops both rejected tables on its first call. Only
-		// the first listed name can be looked up before that call, so a
-		// listing that looked up every name would look up at least one
-		// rejected table after its drop and fail with not found.
+		// The predicate drops both rejected tables on its first call. A
+		// listing that looked up every name could look up only the first
+		// listed name before that call, so it would look up at least one
+		// rejected table after its drop. Not found is no retryable error,
+		// so the read retry does not hide that failure.
 		dropped := false
 		got, err := c.TableSchemas(ctx, u, func(n string) bool {
 			if !dropped {
 				dropped = true
+				// The default configuration allows 64 sessions, so the
+				// drop leases a second session while the listing holds
+				// one.
 				for _, r := range rejected {
 					if err := c.RemoveTable(context.Background(), u, r); err != nil {
 						t.Errorf("drop %s: %v", r, err)
