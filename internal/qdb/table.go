@@ -245,7 +245,8 @@ func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 // admit for a name before it fetches that name's metadata. Any failed
 // lookup fails the listing, and a context that ends stops it before the
 // next lookup with the context's error. The listing is retried once on a
-// retryable failure, as a read is.
+// retryable failure, as a read is, and a retry calls admit again for each
+// name.
 func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) bool) ([]TableSchema, error) {
 	// One Call holds the session across the listing and every lookup,
 	// because the pool and the session budget, the process-wide ceiling on
@@ -256,8 +257,8 @@ func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) b
 	// per request, each counted by the budget.
 	//
 	// 1. We list the names on the held session.
-	// 2. We fetch the metadata of each admitted name, in the names' order.
-	// 3. Any failed lookup fails the listing.
+	// 2. We fetch the metadata of each admitted name, in the names' order,
+	//    and any failed lookup fails the listing.
 	var out []TableSchema
 	// A listing is a read, and a retry re-runs the whole closure on a
 	// fresh session after a bad one.
@@ -273,19 +274,16 @@ func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) b
 			if !admit(name) {
 				continue
 			}
-			// The metadata call takes no context, so without this check a
-			// caller that left would hold the session through every
-			// remaining lookup. Call neither retries the caller's
-			// cancellation nor counts it against the breaker.
+			// The metadata call takes no context, so this check keeps a
+			// caller that left from holding the session through the
+			// remaining lookups. Call does not retry the cancellation.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			schema, err := s.tableSchema(name)
-			// 3. fail on any lookup
-			// An admitted table that vanishes between the two calls fails
-			// the listing too. Skipping it was rejected, because it needs
-			// an errors.Is per lookup for a case that does not happen in
-			// practice.
+			// A table that vanishes after s.tables fails the listing, which
+			// would otherwise be inconsistent. Skipping it costs an errors.Is
+			// per lookup for a case that does not happen in practice.
 			if err != nil {
 				return err
 			}
