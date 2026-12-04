@@ -189,13 +189,15 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	u := qdb.User{Username: c.Username, SecretKey: c.SecretKey}
 
 	// 3. list the admitted names
+	// likePattern compiles the pattern on each call, so a listing compiles
+	// it once per listed name. A catalog call is rare enough for that.
 	admit := func(name string) bool { return likePattern(cmd.GetTableNameFilterPattern(), name) }
 	// The plain listing calls Cluster.Tables, because the schemas cost one
 	// metadata call per table and a plain listing should not pay it.
 	// INTERNAL is the answered code, because nothing in the request reaches
-	// the engine as text. INVALID_ARGUMENT, as the statement uses, was
-	// rejected, because it blames the caller for a request that has no
-	// text.
+	// the engine as text. INVALID_ARGUMENT, which DoGet answers for a
+	// failed statement, was rejected, because it blames the caller for a
+	// request that has no text.
 	var tables []qdb.TableSchema
 	if withSchema {
 		var err error
