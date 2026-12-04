@@ -402,6 +402,49 @@ func TestStatementWideRowsFitDefaultReceiveLimit(t *testing.T) {
 	})
 }
 
+// TestStreamBatchHoldsSlicesUntilDrained: streamBatch keeps every slice
+// alive until its channel is drained, answers every row in order, and
+// leaks nothing.
+func TestStreamBatchHoldsSlicesUntilDrained(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	b := array.NewStringBuilder(mem)
+	// Three cells of 2 MiB exceed maxMessageBytes together, so streamBatch
+	// cuts the batch and must retain the slices that model.Rebatch lends.
+	want := []string{strings.Repeat("a", 2<<20), strings.Repeat("b", 2<<20), strings.Repeat("c", 2<<20)}
+	b.AppendValues(want, nil)
+	col := b.NewArray()
+	b.Release()
+	sc := arrow.NewSchema([]arrow.Field{{Name: "s", Type: arrow.BinaryTypes.String}}, nil)
+	rec := array.NewRecordBatch(sc, []arrow.Array{col}, int64(len(want)))
+	col.Release()
+
+	_, ch, err := streamBatch(context.Background(), rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The catalog DoGets release their batch right after the call, before
+	// the router drains the channel.
+	rec.Release()
+	var got []string
+	chunks := 0
+	for c := range ch {
+		if c.Err != nil {
+			t.Fatal(c.Err)
+		}
+		chunks++
+		s := c.Data.Column(0).(*array.String)
+		for i := range s.Len() {
+			got = append(got, s.Value(i))
+		}
+		c.Data.Release()
+	}
+	if chunks < 2 || !slices.Equal(got, want) {
+		t.Fatalf("want the 3 cells in order over more than one chunk, got %d cells over %d chunks", len(got), chunks)
+	}
+	// Every retain of streamBatch has its release once the drain ends.
+	mem.AssertSize(t, 0)
+}
+
 // retryInfo answers the RetryInfo detail of an error's status, nil
 // without one.
 func retryInfo(err error) *errdetails.RetryInfo {

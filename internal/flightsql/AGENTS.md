@@ -138,9 +138,10 @@ Each rule below names the function whose comments carry its reason.
   answered code, because nothing in the request reaches the engine as
   text. `DoGetTables` says so at the call.
 - Each catalog GetFlightInfo answers one endpoint whose ticket is the
-  command and runs nothing, and the catalog DoGets are the base
-  server's channel methods, because the results are small and the
-  router already dispatches them. `infoFor` and `oneChunk` carry it.
+  command and runs nothing, and `infoFor` builds it. The catalog DoGets
+  are the base server's channel methods, because the router already
+  dispatches them, and `streamBatch` cuts their one batch by bytes as
+  `DoGet` cuts a result.
 
 ## Tests
 
@@ -166,3 +167,5 @@ Each rule below names the function whose comments carry its reason.
   clusters, over one table created through the fixture, and under
   include_schema deserializes a generated table's table_schema and
   compares it with the fixture's `SchemaWithMeta`.
+  `TestStreamBatchHoldsSlicesUntilDrained` drains `streamBatch` over a
+  batch of wide cells through a checked allocator, with no cluster.
