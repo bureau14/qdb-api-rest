@@ -20,7 +20,8 @@ import (
 // MaxBodyBytes caps every body that readBody reads, and the v1 query
 // body, which the v1 handler reads itself. A QuasarDB query is a line of
 // text and a login is two fields, so a cap sized for one line bounds what
-// a request can make the server read.
+// a request can make the server read. The value is an arbitrary pick, not
+// a measurement.
 const MaxBodyBytes = 1 << 20
 
 // readBody reads a capped request body whole. It answers 413 over the
