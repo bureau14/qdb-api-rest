@@ -157,7 +157,8 @@ Each rule below names the function whose comments carry its reason.
   It reads each table through a prepared statement too, with the
   prepare's schema equal to the stream's, and the native stream's field
   metadata stripped. `TestStatementWideRowsFitDefaultReceiveLimit` reads
-  8 MiB of 4 KiB strings through the default-dial client.
+  8 MiB of 4 KiB strings through a client that keeps gRPC's default 4 MiB
+  receive limit.
   `TestStatementRows` covers the describe's refusals at Execute and at
   Prepare.
   `TestStatementRows` is the error table, the unreachable cluster and
