@@ -131,12 +131,13 @@ decisions are in `docs/adr/`.
   a held session under the read retry, answering names in the cluster's
   order with qdbd's own `$qdb.` tables included. The C API has no
   enumeration call, and `Session.tables` says why the query is the core
-  and what was rejected. `Cluster.TableSchemas` is the list with each
-  table's schema from the C API's table metadata call: `$timestamp`
-  then the columns, the symtable on a symbol field and the shard size
-  and TTL on the schema, under the `Meta*` keys of `table.go`, through
-  one leased session, any failed lookup failing the listing;
-  `TableSchemas` and `schemaOfMetadata` say why. `Cluster.Table` is one
+  and what was rejected. `Cluster.TableSchemas` is the list, narrowed by
+  a predicate on the names, with each admitted table's schema from the C
+  API's table metadata call: `$timestamp` then the columns, the symtable
+  on a symbol field and the shard size and TTL on the schema, under the
+  `Meta*` keys of `table.go`. It runs through one leased session. Any
+  failed lookup fails the listing, and an ended context stops it before
+  the next lookup. `TableSchemas` and `schemaOfMetadata` say why. `Cluster.Table` is one
   table's schema in the same shape with its tags, through one leased
   session. The shape and its keys
   live here and not in `internal/flightsql`, because both planes answer

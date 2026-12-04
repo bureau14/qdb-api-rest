@@ -197,7 +197,8 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	var tables []qdb.TableSchema
 	if withSchema {
 		var err error
-		if tables, err = qdb.ClusterFrom(ctx).TableSchemas(ctx, u); err != nil {
+		admit := func(name string) bool { return likePattern(cmd.GetTableNameFilterPattern(), name) }
+		if tables, err = qdb.ClusterFrom(ctx).TableSchemas(ctx, u, admit); err != nil {
 			return nil, nil, statusOf(ctx, err, codes.Internal)
 		}
 	} else {

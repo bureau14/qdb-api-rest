@@ -239,40 +239,52 @@ func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 	return schemaOfMetadata(md), nil
 }
 
-// TableSchemas lists the cluster's tables as the user with the schema of
-// each, in the order the cluster reports them, qdbd's own $qdb. tables
-// included, through one leased session. Any failed lookup fails the
-// listing. The listing is retried once on a retryable failure, as a read
-// is.
-func (c *Cluster) TableSchemas(ctx context.Context, u User) ([]TableSchema, error) {
+// TableSchemas lists, as the user, the cluster's tables whose names admit
+// accepts, with the schema of each, in the order the cluster reports them,
+// qdbd's own $qdb. tables included, through one leased session. It calls
+// admit for a name before it fetches that name's metadata. Any failed
+// lookup fails the listing, and a context that ends stops it before the
+// next lookup with the context's error. The listing is retried once on a
+// retryable failure, as a read is.
+func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) bool) ([]TableSchema, error) {
 	// One Call holds the session across the listing and every lookup,
-	// because one checkout per request is what the pool and the budget
-	// are built around, and Query hands the session back before the names
-	// are read. Tables, then one Call per name, was rejected: N+1
-	// checkouts per request, each counted by the budget.
+	// because one checkout per request is what the pool and the budget are
+	// built around, and Query hands the session back before the names are
+	// read. Tables, then one Call per name, was rejected, because it makes
+	// N+1 checkouts per request, each counted by the budget.
 	//
-	//  1. the names on the held session;
-	//  2. one metadata call per name on the same session, in the names'
-	//     order;
-	//  3. any failure fails the listing.
+	// 1. We list the names on the held session.
+	// 2. For each name that admit accepts, we stop when the context has
+	//    ended, then fetch the name's metadata on the same session, in the
+	//    names' order.
+	// 3. Any failed lookup fails the listing.
 	var out []TableSchema
 	// A listing is a read, and a retry re-runs the whole closure on a
 	// fresh session after a bad one.
 	err := c.ObservedCall(ctx, u, OpTableSchemas, func(s *Session) error {
-		// 1. the listing Tables answers
+		// 1. list the names
 		names, err := s.tables()
 		if err != nil {
 			return err
 		}
 		out = make([]TableSchema, 0, len(names))
 		for _, name := range names {
-			// 2. one round trip per name
+			// 2. fetch the admitted names
+			if !admit(name) {
+				continue
+			}
+			// The metadata call takes no context, so without this check a
+			// caller that left would hold the session through every
+			// remaining lookup. Call neither retries the caller's
+			// cancellation nor counts it against the breaker.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			schema, err := s.tableSchema(name)
-			// 3. a not-found fails the listing too, because a table that
-			//    vanishes between the two calls makes the request inconsistent,
-			//    and the case is extreme. Skipping the vanished row was rejected: an
-			//    errors.Is per lookup for a case that does not happen in
-			//    practice.
+			// 3. fail on any lookup
+			// An admitted table that vanishes between the two calls fails
+			// the listing too, because the request would be inconsistent
+			// and the case is extreme.
 			if err != nil {
 				return err
 			}

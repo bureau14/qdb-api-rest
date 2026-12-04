@@ -353,28 +353,36 @@ func TestTables(t *testing.T) {
 	})
 }
 
-// TestTableSchemas: a table created as the user with one column of every
-// type appears in TableSchemas on both clusters. Its schema holds
-// $timestamp, then its columns in the binding's Arrow types, the symtable
-// on its symbol column, and the shard size and TTL it was created with.
-// Every listed schema starts with $timestamp.
+// TestTableSchemas: on both clusters, TableSchemas answers the table its
+// predicate admits and no other. The table was created as the user with
+// one column of every type, and its schema holds $timestamp, then its
+// columns in the binding's Arrow types, the symtable on its symbol column,
+// and the shard size and TTL it was created with.
 func TestTableSchemas(t *testing.T) {
-	// Create, list, find and compare:
+	// The test creates, lists and compares in order.
 	//
-	//  1. one table with every type word, a symtable on the symbol column,
-	//     a one-hour shard, removed on cleanup;
-	//  2. TableSchemas, then the entry with the table's name;
-	//  3. the fields against a schema built here from the columns;
-	//  4. the shard size and the TTL;
-	//  5. every entry's first field.
+	// 1. It creates one table with every type word, a symtable on the
+	//    symbol column and a one-hour shard, and a second table that the
+	//    predicate rejects, both removed on cleanup.
+	// 2. It lists with a predicate that admits the first table alone.
+	// 3. It compares the fields against a schema built here from the
+	//    columns.
+	// 4. It compares the shard size and the TTL.
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
 		defer closeCluster(t, c)
 		u := userOf(spec)
 		ctx := context.Background()
 
-		// 1. named qdbtest_ for the sweep, as TestTables names its table
+		// 1. create the tables
+		// Both are named qdbtest_ for the sweep, as TestTables names its
+		// table.
 		name := fmt.Sprintf("qdbtest_schemas_%d", time.Now().UnixNano())
+		other := name + "_other"
+		if err := c.CreateTable(ctx, u, other, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+			t.Fatalf("create %s: %v", other, err)
+		}
+		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, other) })
 		symtable := name + "_sym"
 		cols := []Column{
 			{Name: "b", Type: "blob"},
@@ -389,24 +397,22 @@ func TestTableSchemas(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
-		// 2. the listing, and the table's entry in it
-		got, err := c.TableSchemas(ctx, u)
+		// 2. list the admitted table
+		got, err := c.TableSchemas(ctx, u, func(n string) bool { return n == name })
 		if err != nil {
 			t.Fatalf("table schemas: %v", err)
 		}
-		var schema *arrow.Schema
-		for _, ts := range got {
-			if ts.Name == name {
-				schema = ts.Schema
-			}
+		// The listing also holds the second table, so one entry shows that
+		// the predicate kept it out.
+		if len(got) != 1 || got[0].Name != name {
+			t.Fatalf("want %s alone, got %d entries", name, len(got))
 		}
-		if schema == nil {
-			t.Fatalf("want %s among %d schemas", name, len(got))
-		}
+		schema := got[0].Schema
 
-		// 3. Schema.Equal compares the fields with their metadata, so the
-		//    symtable key is checked here. It ignores the schema's own
-		//    metadata, which step 4 reads.
+		// 3. compare the fields
+		// Schema.Equal compares the fields with their metadata, so the
+		// symtable key is checked here. It ignores the schema's own
+		// metadata, which step 4 reads.
 		fields := []arrow.Field{{Name: "$timestamp", Type: qdbapi.TsColumnTimestamp.ArrowType()}}
 		for _, col := range cols {
 			f := arrow.Field{Name: col.Name, Type: columnTypes[col.Type].ArrowType(), Nullable: true}
@@ -419,7 +425,8 @@ func TestTableSchemas(t *testing.T) {
 			t.Fatalf("schema:\n got %v\nwant %v", schema, want)
 		}
 
-		// 4. the hour in milliseconds, and no TTL
+		// 4. compare the shard size and the TTL
+		// The shard is the hour in milliseconds, and the table has no TTL.
 		md := schema.Metadata()
 		if v, ok := md.GetValue(MetaShardSize); !ok || v != "3600000" {
 			t.Fatalf("%s: got %q, %v", MetaShardSize, v, ok)
@@ -427,13 +434,45 @@ func TestTableSchemas(t *testing.T) {
 		if v, ok := md.GetValue(MetaTTL); !ok || v != "0" {
 			t.Fatalf("%s: got %q, %v", MetaTTL, v, ok)
 		}
+	})
+}
 
-		// 5. the $qdb. tables are described too, so every entry is a table
-		//    the builder shaped
-		for _, ts := range got {
-			if ts.Schema.NumFields() == 0 || ts.Schema.Field(0).Name != "$timestamp" {
-				t.Fatalf("%s: want $timestamp first, got %v", ts.Name, ts.Schema)
+// TestTableSchemasStopsWhenCancelled: on both clusters, a context that
+// ends during the listing stops TableSchemas before the next lookup with
+// the context's error.
+func TestTableSchemasStopsWhenCancelled(t *testing.T) {
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		c := New(spec.Config(t), nil)
+		defer closeCluster(t, c)
+		u := userOf(spec)
+
+		// Two tables keep at least two names in the listing whatever qdbd
+		// lists of its own, so a check after the lookups would call the
+		// predicate twice.
+		prefix := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
+		for _, name := range []string{prefix + "_a", prefix + "_b"} {
+			if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+				t.Fatalf("create %s: %v", name, err)
 			}
+			t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		// The predicate counts its calls, ends the context and admits the
+		// name, so the check before that name's lookup sees the ended
+		// context.
+		_, err := c.TableSchemas(ctx, u, func(string) bool {
+			calls++
+			cancel()
+			return true
+		})
+		// Call passes the caller's cancellation through without a retry,
+		// and one call shows that the listing stopped before the next
+		// name.
+		if !errors.Is(err, context.Canceled) || calls != 1 {
+			t.Fatalf("want context.Canceled after one call, got %v after %d", err, calls)
 		}
 	})
 }
