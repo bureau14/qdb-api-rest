@@ -54,9 +54,9 @@ func infoFor(desc *flight.FlightDescriptor, schema *arrow.Schema) *flight.Flight
 // to the batch and releases it.
 func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
 	var parts []arrow.RecordBatch
-	// NewRecordReader retains each slice, so this release leaves the
-	// reader's reference, which StreamChunksFromReader releases once
-	// drained.
+	// The deferred release drops the reference the loop below takes on
+	// each slice. NewRecordReader takes a reference of its own, which
+	// StreamChunksFromReader releases once the channel is drained.
 	defer func() {
 		for _, s := range parts {
 			s.Release()
