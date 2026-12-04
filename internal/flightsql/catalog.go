@@ -160,8 +160,7 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	// 1. We answer the empty result when the request excludes the cluster,
 	//    because that answer needs no listing.
 	// 2. We take the user from the claims the auth edge placed.
-	// 3. We list the names that the request's pattern admits, with their
-	//    schemas when asked, and map a failure through statusOf. The
+	// 3. We list the admitted names, with their schemas when asked. The
 	//    pattern filters before the metadata calls, so a narrow pattern
 	//    costs one call per matching table.
 	// 4. We write one row per listed table, the schema serialized when
@@ -184,7 +183,8 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 		return oneChunk(ctx, rec)
 	}
 	// 2. take the user
-	// The anonymous user has zero claims, as DoGet derives it.
+	// The anonymous user carries no claims, so u then holds an empty
+	// username and secret key.
 	c := auth.ClaimsFrom(ctx)
 	u := qdb.User{Username: c.Username, SecretKey: c.SecretKey}
 
