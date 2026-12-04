@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,6 +372,79 @@ func TestStatement(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestStatementWideRowsFitDefaultReceiveLimit: a Flight client with
+// gRPC's default 4 MiB receive limit reads a #sql result of 2048 rows of
+// 4 KiB strings, and every row comes back intact.
+func TestStatementWideRowsFitDefaultReceiveLimit(t *testing.T) {
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		s := newServer(t, f)
+		// qdbflight.Dial sets no receive option, so the client keeps gRPC's
+		// default limit of 4 MiB per message.
+		cl := qdbflight.Dial(t, s.srv.Addr().String())
+		ctx, err := cl.Client.AuthenticateBasicToken(s.ctx, s.user.Username, s.user.SecretKey)
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+		// 2048 rows of 4096 bytes are 8 MiB in one DuckDB vector, twice the
+		// default receive limit, so a server that sends a vector as one
+		// message fails the read.
+		got := qdbflight.Execute(t, cl, ctx, "#sql SELECT repeat('x', 4096) AS s FROM range(2048)")
+		defer got.Release()
+		if got.NumRows() != 2048 {
+			t.Fatalf("want 2048 rows, got %d", got.NumRows())
+		}
+		want := strings.Repeat("x", 4096)
+		for i := range got.Column(0).Len() {
+			if got.Column(0).ValueStr(i) != want {
+				t.Fatalf("row %d holds %d bytes, want the 4096 the query built", i, len(got.Column(0).ValueStr(i)))
+			}
+		}
+	})
+}
+
+// TestStreamBatchHoldsSlicesUntilDrained: streamBatch keeps every slice
+// alive until its channel is drained, answers every row in order, and
+// leaks nothing.
+func TestStreamBatchHoldsSlicesUntilDrained(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	b := array.NewStringBuilder(mem)
+	// Three cells of 2 MiB exceed maxMessageBytes together, so streamBatch
+	// cuts the batch and must retain the slices that model.Rebatch lends.
+	want := []string{strings.Repeat("a", 2<<20), strings.Repeat("b", 2<<20), strings.Repeat("c", 2<<20)}
+	b.AppendValues(want, nil)
+	col := b.NewArray()
+	b.Release()
+	sc := arrow.NewSchema([]arrow.Field{{Name: "s", Type: arrow.BinaryTypes.String}}, nil)
+	rec := array.NewRecordBatch(sc, []arrow.Array{col}, int64(len(want)))
+	col.Release()
+
+	_, ch, err := streamBatch(context.Background(), rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The catalog DoGets release their batch right after the call, before
+	// the router drains the channel.
+	rec.Release()
+	var got []string
+	chunks := 0
+	for c := range ch {
+		if c.Err != nil {
+			t.Fatal(c.Err)
+		}
+		chunks++
+		s := c.Data.Column(0).(*array.String)
+		for i := range s.Len() {
+			got = append(got, s.Value(i))
+		}
+		c.Data.Release()
+	}
+	if chunks < 2 || !slices.Equal(got, want) {
+		t.Fatalf("want the 3 cells in order over more than one chunk, got %d cells over %d chunks", len(got), chunks)
+	}
+	// Every retain of streamBatch has its release once the drain ends.
+	mem.AssertSize(t, 0)
 }
 
 // retryInfo answers the RetryInfo detail of an error's status, nil

@@ -48,18 +48,39 @@ func infoFor(desc *flight.FlightDescriptor, schema *arrow.Schema) *flight.Flight
 	}
 }
 
-// oneChunk answers a batch as the schema and the channel a DoGet method
-// returns. The channel closes after its one chunk, as in the base
-// server's DoGetSqlInfo.
-func oneChunk(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
-	// NewRecordReader retains the batch, so the caller's release after this
-	// call leaves the reader's reference, which StreamChunksFromReader
-	// releases once drained.
-	rdr, err := array.NewRecordReader(rec.Schema(), []arrow.RecordBatch{rec})
+// streamBatch answers a batch as the schema and the channel a DoGet method
+// returns, one chunk per slice of at most maxMessageBytes of values, or of
+// one row that alone holds more. The
+// channel closes after the last chunk. The caller keeps its own reference
+// to the batch and releases it.
+func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
+	var parts []arrow.RecordBatch
+	// The deferred release drops the reference the loop below takes on
+	// each slice. NewRecordReader takes a reference of its own, which
+	// StreamChunksFromReader releases once the channel is drained.
+	defer func() {
+		for _, s := range parts {
+			s.Release()
+		}
+	}()
+	// cutForWire lends each slice only until the loop body returns, so the
+	// loop retains each one for the reader.
+	for s, err := range cutForWire(func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }) {
+		// The one-batch source yields no error, and model.Rebatch adds
+		// none, so this branch runs only if one of them changes.
+		if err != nil {
+			return nil, nil, err
+		}
+		s.Retain()
+		parts = append(parts, s)
+	}
+	rdr, err := array.NewRecordReader(rec.Schema(), parts)
 	if err != nil {
 		return nil, nil, err
 	}
 	ch := make(chan flight.StreamChunk)
+	// The base server's channel methods expect a producer goroutine, as its
+	// DoGetSqlInfo runs one.
 	go flight.StreamChunksFromReader(ctx, rdr, ch)
 	return rec.Schema(), ch, nil
 }
@@ -113,7 +134,7 @@ func (s *Server) DoGetCatalogs(ctx context.Context) (*arrow.Schema, <-chan fligh
 	b.Field(0).(*array.StringBuilder).Append(catalogName)
 	rec := b.NewRecordBatch()
 	defer rec.Release()
-	return oneChunk(ctx, rec)
+	return streamBatch(ctx, rec)
 }
 
 // GetFlightInfoSchemas answers the info of the schema listing.
@@ -132,7 +153,7 @@ func (s *Server) DoGetDBSchemas(ctx context.Context, cmd flightsql.GetDBSchemas)
 	}
 	rec := b.NewRecordBatch()
 	defer rec.Release()
-	return oneChunk(ctx, rec)
+	return streamBatch(ctx, rec)
 }
 
 // GetFlightInfoTables answers the info of the table listing: four
@@ -181,7 +202,7 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	if !holdsCluster(cmd.GetCatalog(), cmd.GetDBSchemaFilterPattern()) || (len(types) > 0 && !slices.Contains(types, tableType)) {
 		rec := b.NewRecordBatch()
 		defer rec.Release()
-		return oneChunk(ctx, rec)
+		return streamBatch(ctx, rec)
 	}
 	// 2. the auth edge placed the claims, zero claims for the anonymous
 	//    user, as DoGet derives it
@@ -229,7 +250,7 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	}
 	rec := b.NewRecordBatch()
 	defer rec.Release()
-	return oneChunk(ctx, rec)
+	return streamBatch(ctx, rec)
 }
 
 // GetFlightInfoTableTypes answers the info of the table type listing.
@@ -245,5 +266,5 @@ func (s *Server) DoGetTableTypes(ctx context.Context) (*arrow.Schema, <-chan fli
 	b.Field(0).(*array.StringBuilder).Append(tableType)
 	rec := b.NewRecordBatch()
 	defer rec.Release()
-	return oneChunk(ctx, rec)
+	return streamBatch(ctx, rec)
 }

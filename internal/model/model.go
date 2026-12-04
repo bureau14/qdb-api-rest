@@ -12,6 +12,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/arrow/util"
 )
 
 // TableBatch is one table's rows: $timestamp first, then the data columns
@@ -65,35 +66,171 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 	return rec
 }
 
-// Rebatch returns the batches of src, in order, with none above n rows. A
-// batch of at most n rows passes through as it is, and a larger one is cut
-// into zero-copy slices of n rows, the last one shorter. No row is copied.
-// It panics when n is below 1.
-func Rebatch(src Batches, n int) Batches {
-	// A batch size of 0 would cut empty slices without end, and a negative
-	// one would slice backwards. Every caller passes a checked size.
-	if n < 1 {
-		panic(fmt.Sprintf("model: batch size %d is below 1", n))
+// Weigh returns the weight of each row of a batch, in row order. Rebatch
+// keeps the total weight of each batch it yields within its bound, except
+// a batch of one row that alone weighs more.
+type Weigh func(arrow.RecordBatch) []int64
+
+// WeighOne weighs every row 1, so Rebatch cuts by row count.
+func WeighOne(rec arrow.RecordBatch) []int64 {
+	w := make([]int64, rec.NumRows())
+	for i := range w {
+		w[i] = 1
+	}
+	return w
+}
+
+// offsetBytes returns the width of one offset in a string, binary or list
+// layout, and 0 for a fixed-size list, which has no offsets.
+func offsetBytes(dt arrow.DataType) int64 {
+	switch dt.ID() {
+	case arrow.LARGE_STRING, arrow.LARGE_BINARY, arrow.LARGE_LIST:
+		return 8
+	case arrow.FIXED_SIZE_LIST:
+		return 0
+	default:
+		return 4
+	}
+}
+
+// valueBytes returns the bytes the IPC writer writes for the values of the
+// rows of arr from start up to end, end excluded as in NewSlice. Rows count
+// from the first row of arr, which may itself be a slice.
+func valueBytes(arr arrow.Array, start, end int) int64 {
+	// The function tests independent cases over the layout of the column,
+	// and each case is exact for the rows it measures. The fallback comes
+	// last, because it estimates.
+	n := int64(end - start)
+	if n == 0 {
+		return 0
+	}
+	switch a := arr.(type) {
+	// A row carries its value bytes and one offset. The offsets of a slice
+	// count from its parent's values, so only the difference is the size.
+	case array.BinaryLike:
+		last := a.ValueOffset64(end-1) + int64(a.ValueLen(end-1))
+		return last - a.ValueOffset64(start) + n*offsetBytes(a.DataType())
+	// A row carries one offset and the child rows it names, because the IPC
+	// writer writes only the child range of the slice's own rows.
+	case *array.List, *array.LargeList, *array.Map, *array.FixedSizeList:
+		l := a.(array.ListLike)
+		first, _ := l.ValueOffsets(start)
+		_, last := l.ValueOffsets(end - 1)
+		return n*offsetBytes(a.DataType()) + valueBytes(l.ListValues(), int(first), int(last))
+	// The children of a struct are sliced to its rows, so they share the
+	// row range.
+	case *array.Struct:
+		var total int64
+		for i := range a.NumField() {
+			total += valueBytes(a.Field(i), start, end)
+		}
+		return total
+	// DuckDB answers a UNION as a sparse union. A row carries a one-byte
+	// type id and its row in every child, because the children are sliced
+	// to the union's rows, as the children of a struct are.
+	case *array.SparseUnion:
+		total := n
+		for i := range a.NumFields() {
+			total += valueBytes(a.Field(i), start, end)
+		}
+		return total
+	}
+	// A dictionary column is fixed width too, because a row carries only
+	// its index. The dictionary's values go out once in a message of their
+	// own. WeighValueBytes measures one row at a time, so a boolean row
+	// counts a whole byte, which overstates it.
+	if fw, ok := arr.DataType().(arrow.FixedWidthDataType); ok {
+		return (n*int64(fw.BitWidth()) + 7) / 8
+	}
+	// Any other layout, such as a dense union or a list view, counts the
+	// bytes of its buffers spread over its rows. That overstates a slice,
+	// whose sum includes the whole parent buffers. It understates a string
+	// or binary view, whose data buffers the IPC writer sends whole with
+	// every slice, but neither the native engine nor DuckDB answers views.
+	return util.TotalArraySize(arr) * n / int64(arr.Len())
+}
+
+// WeighValueBytes weighs each row by the bytes its values carry in an IPC
+// message, so Rebatch cuts by message size. Validity bitmaps, padding and
+// message metadata are not counted, and the caller's bound leaves room for
+// them, as maxMessageBytes of the Flight server does.
+func WeighValueBytes(rec arrow.RecordBatch) []int64 {
+	w := make([]int64, rec.NumRows())
+	for _, col := range rec.Columns() {
+		for i := range w {
+			w[i] += valueBytes(col, i, i+1)
+		}
+	}
+	return w
+}
+
+// cutEnd returns the end, excluded, of the longest slice that starts at
+// row start and whose weights w sum to at most max. The slice always holds
+// the row at start, even when that row alone weighs more.
+func cutEnd(w []int64, start int, max int64) int {
+	// Taking the first row keeps the caller's walk advancing.
+	end, total := start+1, w[start]
+	for end < len(w) && total+w[end] <= max {
+		total += w[end]
+		end++
+	}
+	return end
+}
+
+// Rebatch returns the batches of src, in order, each with a total weight
+// of at most max under weigh, except a batch of one row that alone weighs
+// more. A batch that fits passes through as it is, and a larger one is cut
+// into zero-copy slices. No row is copied. It panics when max is below 1.
+func Rebatch(src Batches, max int64, weigh Weigh) Batches {
+	// A greedy cut walks the rows of each batch and ends a slice before the
+	// row that would take it past max.
+	//
+	// 1. An error passes through before any weighing, because its batch is
+	//    nil. It is the last element of src, so the sequence ends with it.
+	// 2. A batch whose weights fit in max passes through as it is, so a
+	//    batch of no rows keeps the schema in front of every receiver.
+	// 3. A larger batch is cut into slices, each lent like the source batch
+	//    and released after yield returns. A slice always takes its first
+	//    row, so a row heavier than max goes out alone and the walk cannot
+	//    stall.
+
+	// A max below 1 fits no row, so every row would go out alone. Every
+	// caller passes a checked size or a constant, so such a max is a
+	// caller's bug.
+	if max < 1 {
+		panic(fmt.Sprintf("model: rebatch bound %d is below 1", max))
 	}
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		for rec, err := range src {
-			// An error and a batch that fits pass through, and a batch of no
-			// rows keeps the schema in front of every receiver.
-			if err != nil || rec.NumRows() <= int64(n) {
-				if !yield(rec, err) {
+			// 1. pass an error through
+			if err != nil {
+				yield(rec, err)
+				return
+			}
+
+			// 2. pass through what fits
+			w := weigh(rec)
+			var total int64
+			for _, x := range w {
+				total += x
+			}
+			if total <= max {
+				if !yield(rec, nil) {
 					return
 				}
 				continue
 			}
-			for off := int64(0); off < rec.NumRows(); off += int64(n) {
-				// The slice is lent like the source batch, so it is released
-				// after yield returns.
-				s := rec.NewSlice(off, min(off+int64(n), rec.NumRows()))
+
+			// 3. cut the rest
+			for start := 0; start < len(w); {
+				end := cutEnd(w, start, max)
+				s := rec.NewSlice(int64(start), int64(end))
 				more := yield(s, nil)
 				s.Release()
 				if !more {
 					return
 				}
+				start = end
 			}
 		}
 	}

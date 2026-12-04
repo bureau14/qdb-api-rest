@@ -70,7 +70,19 @@ schema of a query it has not run (owner, 2026-10-24).
    through `model.Rebatch`. The HTTP encoders and the Flight server's
    `DoGet` therefore read batches of the same bound. `DoGet` passes
    `model.BatchSize`, because a Flight client cannot send a batch size.
-   The dispatcher is `query.Run` in `internal/query`.
+   The Flight server also cuts each batch by the bytes of its values
+   through `model.Rebatch`, so no message carries more than 3 MiB of
+   values and a client with gRPC's default 4 MiB receive limit reads
+   every message. A single row above that goes out alone. The server
+   keeps 1 MiB under the client's limit for the message metadata, and
+   that margin does not grow with the column count. A result of tens of
+   thousands of columns can therefore still pass 4 MiB per message, and
+   so can the values of a dictionary column, which go out in a message of
+   their own. Both need a client with a raised limit. The owner accepted
+   both cases on 2026-12-04, because no legitimate query reads that many
+   columns or an ENUM that large. The HTTP plane has no message limit and
+   does not cut by bytes. The dispatcher is `query.Run` in
+   `internal/query`.
 
 ### Authentication
 
