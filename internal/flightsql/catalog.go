@@ -49,7 +49,8 @@ func infoFor(desc *flight.FlightDescriptor, schema *arrow.Schema) *flight.Flight
 }
 
 // streamBatch answers a batch as the schema and the channel a DoGet method
-// returns, one chunk per slice of at most maxMessageBytes of values. The
+// returns, one chunk per slice of at most maxMessageBytes of values, or of
+// one row that alone holds more. The
 // channel closes after the last chunk. The caller keeps its own reference
 // to the batch and releases it.
 func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
