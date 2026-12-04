@@ -157,8 +157,9 @@ func TestRebatchSourceErrorEndsSequence(t *testing.T) {
 	mem.AssertSize(t, 0)
 }
 
-// wideSchema is the schema of the byte-cut test batches: the row number, a
-// string that starts with the row number, and a list of strings.
+// wideSchema is the schema of the batches that the tests of Rebatch under
+// WeighValueBytes build: the row number, a string that starts with the row
+// number, and a list of strings.
 var wideSchema = arrow.NewSchema([]arrow.Field{
 	{Name: "n", Type: arrow.PrimitiveTypes.Int64},
 	{Name: "s", Type: arrow.BinaryTypes.String},
@@ -243,7 +244,12 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 
 // bodyBytes returns the length of the body of the IPC message that
 // carries rec, as the Flight writer of DoGet encodes it: its buffers with
-// their padding, without the metadata in front of them.
+// their padding, without the metadata in front of them. A dictionary
+// column adds only its indices, because the writer sends the dictionary's
+// values in a message of their own. The body can exceed the values by up
+// to 63 bytes per buffer: when a column starts at the first row of its
+// buffer, the writer sends the buffer whole if it is no longer than its
+// used length rounded up to 64 bytes.
 func bodyBytes(t interface{ Fatal(...any) }, rec arrow.RecordBatch) int64 {
 	p, err := ipc.GetRecordBatchPayload(rec)
 	if err != nil {
@@ -251,8 +257,8 @@ func bodyBytes(t interface{ Fatal(...any) }, rec arrow.RecordBatch) int64 {
 	}
 	defer p.Release()
 	var c byteCounter
-	// WritePayload counts only the metadata it wrote, and the counter sees
-	// the body too.
+	// WritePayload returns the length of the metadata with its continuation
+	// marker, length prefix and padding, and the counter sees the body too.
 	meta, err := p.WritePayload(&c)
 	if err != nil {
 		t.Fatal(err)
@@ -276,9 +282,9 @@ func sum(w []int64) int64 {
 // a buffer.
 func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 	// The rows are numbered across the sources, so the values read back
-	// show the order. arrow-go's IPC writer encodes each batch the test
-	// receives, so the writer judges the measure, and the test holds no
-	// second copy of the Arrow layouts.
+	// show the order. The test compares the weight of each batch with the
+	// body that arrow-go's IPC writer encodes for it, so the test needs no
+	// copy of the Arrow layouts of its own.
 	//
 	// 1. It draws the rows of each source batch, the offset at which each
 	//    source is sliced, max, whether an error ends the source, and how
@@ -289,15 +295,15 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 	//    records each batch's weight, body length and row numbers while the
 	//    batch is lent.
 	// 3. It checks that each batch weighs at most max unless it is one row,
-	//    that the weight is at most the body length and short of it by less
-	//    than the slack, that the row numbers count up from 0, and that a
+	//    that the weight is at most the body length and short of it by at
+	//    most the slack, that the row numbers count up from 0, and that a
 	//    drawn error comes last.
 	// 4. After the sequence ends, the checked allocator holds no bytes.
 
 	// The body holds what WeighValueBytes leaves out: one more offset in
 	// each of the three offset buffers of a wide batch, and up to 63 bytes
-	// after each of its ten buffers, because the IPC writer sends a buffer
-	// up to its length rounded to 64 bytes when that much is allocated.
+	// after each of its ten buffers, as bodyBytes says. The drawn rows have
+	// no nulls, and the writer drops the bitmap of a column without nulls.
 	const slack = 3*4 + 10*63
 	rapid.Check(t, func(t *rapid.T) {
 		// 1. draw the cells
@@ -461,16 +467,22 @@ func layoutColumn(t *testing.T, mem memory.Allocator, dt arrow.DataType, n int, 
 }
 
 // TestWeighValueBytesTracksIPCBodyPerLayout checks, for each Arrow layout
-// an engine answers, that WeighValueBytes of a sliced column weighs the
-// IPC body the writer sends for it, short of it by at most the body's
-// slack, and that a layout it overstates weighs at least the body.
+// that the native engine or DuckDB answers, that WeighValueBytes of a
+// sliced column weighs at most the IPC body the writer sends for it, and
+// at most a slack for offsets and padding less. A layout it overstates on
+// purpose weighs at least the body.
 func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
-	// One more offset per offset buffer and up to 63 bytes after each
-	// buffer, as in TestRebatchValueBytesSlicesRowsInOrder, for at most
-	// four offset buffers and twelve buffers in one of these columns.
-	const slack = 4*8 + 12*63
+	// The map column has the most buffers, eight, and two of them hold
+	// offsets. The slack allows one more offset of up to 8 bytes, the width
+	// of a large offset, per offset buffer, and up to 63 bytes after each
+	// buffer, as bodyBytes says.
+	const slack = 2*8 + 8*63
 	// 1000 rows make an undercount of one byte per row exceed the slack.
+	// The slice starts at row 7, which is not a multiple of 8, so the
+	// writer copies even the bits of a boolean column from inside a byte.
 	const rows, skip = 1000, 7
+	// Strings of 0 to 12 bytes make the rows differ in size, so a measure
+	// that reads the wrong rows gets a different total.
 	str := func(i int) string { return `"` + strings.Repeat("s", i%13) + `"` }
 	layouts := []struct {
 		name string
@@ -501,6 +513,8 @@ func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 			}
 			return `[1,` + str(i) + `]`
 		}, true},
+		// The body holds only the indices, as WeighValueBytes does, so the
+		// layout is exact.
 		{"dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, str, true},
 	}
 	for _, l := range layouts {
