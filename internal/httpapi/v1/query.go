@@ -79,8 +79,9 @@ func writeV2Failure(w http.ResponseWriter, rec *httptest.ResponseRecorder) int {
 		return rec.Code
 	// A v2 413 reaches v1 when the decoded query text is longer than the
 	// v2 cap. That happens with invalid UTF-8, because the JSON decoder
-	// turns each invalid byte into the 3 bytes of U+FFFD. The old server
-	// answered every caller error with 400.
+	// turns each invalid byte into the 3 bytes of U+FFFD. An oversized
+	// query text is the caller's error, so v1 answers it as it answers a
+	// v2 400.
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		writeV1JSON(w, http.StatusBadRequest, v1Error{Message: problem.Detail})
 		return http.StatusBadRequest
@@ -131,8 +132,9 @@ func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 
 	// 2. read the body
 	// The body is read under any Content-Type, as the v1 login reads it.
-	// The cap bounds the raw body, and a query text that decodes past it
-	// meets the v2 cap and answers as a v2 413.
+	// The cap bounds the raw body. A query text that decodes past it meets
+	// the v2 cap, and writeV2Failure answers the v2 413 with 400
+	// {"message"}.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpapi.MaxBodyBytes))
 	// A read fails on a body over the cap, as on any body it cannot read,
 	// and the handler answers both with 400 and code 400, the old server's
@@ -169,8 +171,10 @@ func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 	// 4. convert the answer
 	tables, err := convert(rec.Body)
 	if err != nil {
-		// convert fails on a type no cell writer knows, or on a find answer
-		// it cannot decode. Both are 500, as v2 answers an unknown type.
+		// convert fails on a column type that readV1Tables cannot write as
+		// a v1 column, or on a find answer it cannot decode. Both are 500,
+		// the status v2 answers when its encoder meets a column type it
+		// cannot write.
 		writeV1JSON(w, http.StatusInternalServerError, v1Error{Message: err.Error()})
 		return http.StatusInternalServerError
 	}
