@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,6 +371,34 @@ func TestStatement(t *testing.T) {
 				rt.Fatalf("drop: want a schema of no fields and no batch, got %v, %d batches, %v", schema, len(recs), err)
 			}
 		})
+	})
+}
+
+// TestStatementWideRowsFitDefaultReceiveLimit: a Flight client with
+// gRPC's default 4 MiB receive limit reads a #sql result of 2048 rows of
+// 4 KiB strings, and every row comes back intact.
+func TestStatementWideRowsFitDefaultReceiveLimit(t *testing.T) {
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		s := newServer(t, f)
+		cl := qdbflight.Dial(t, s.srv.Addr().String())
+		ctx, err := cl.Client.AuthenticateBasicToken(s.ctx, s.user.Username, s.user.SecretKey)
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+		// 2048 rows of 4096 bytes are 8 MiB in one DuckDB vector, twice the
+		// default receive limit, so a server that sends a vector as one
+		// message fails the read.
+		got := qdbflight.Execute(t, cl, ctx, "#sql SELECT repeat('x', 4096) AS s FROM range(2048)")
+		defer got.Release()
+		if got.NumRows() != 2048 {
+			t.Fatalf("want 2048 rows, got %d", got.NumRows())
+		}
+		want := strings.Repeat("x", 4096)
+		for i := range got.Column(0).Len() {
+			if got.Column(0).ValueStr(i) != want {
+				t.Fatalf("row %d holds %d bytes, want the 4096 the query built", i, len(got.Column(0).ValueStr(i)))
+			}
+		}
 	})
 }
 

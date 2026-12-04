@@ -70,7 +70,12 @@ schema of a query it has not run (owner, 2026-10-24).
    through `model.Rebatch`. The HTTP encoders and the Flight server's
    `DoGet` therefore read batches of the same bound. `DoGet` passes
    `model.BatchSize`, because a Flight client cannot send a batch size.
-   The dispatcher is `query.Run` in `internal/query`.
+   The Flight server also cuts each batch by the bytes of its values
+   through `model.Rebatch`, so no message carries more than 3 MiB of
+   values and a client with gRPC's default 4 MiB receive limit reads
+   every message. A single row above that goes out alone. The HTTP plane
+   has no message limit and does not cut by bytes. The dispatcher is
+   `query.Run` in `internal/query`.
 
 ### Authentication
 

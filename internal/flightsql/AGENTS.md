@@ -83,7 +83,11 @@ Each rule below names the function whose comments carry its reason.
   statement's result, because the run does not describe (ADR-0018,
   Decision 12).
 - A batch on the Flight wire has at most `model.BatchSize` rows, because
-  `DoGet` passes the default batch size to `query.Run`.
+  `DoGet` passes the default batch size to `query.Run`. It also holds at
+  most `maxMessageBytes` of values, cut by `model.Rebatch` under
+  `model.WeighValueBytes`, so a client with gRPC's default 4 MiB receive
+  limit reads every message. A single row above the bound goes out alone,
+  and the client must raise its limit to read it.
 - The codes of a running query (ADR-0018, Decision 13) are `statusOf`'s,
   which the login shares: the engine's error is INVALID_ARGUMENT with
   its message, an open breaker and a full instance cap are UNAVAILABLE
@@ -151,8 +155,10 @@ Each rule below names the function whose comments carry its reason.
   table and reads it back over Flight on both engines, on both clusters.
   It reads each table through a prepared statement too, with the
   prepare's schema equal to the stream's, and the native stream's field
-  metadata stripped. `TestStatementRows` covers the describe's refusals
-  at Execute and at Prepare.
+  metadata stripped. `TestStatementWideRowsFitDefaultReceiveLimit` reads
+  8 MiB of 4 KiB strings through the default-dial client.
+  `TestStatementRows` covers the describe's refusals at Execute and at
+  Prepare.
   `TestStatementRows` is the error table, the unreachable cluster and
   the open breaker included, for a statement and for `GetTables`; its
   rows reach no secured check, so it runs on the insecure cluster.
