@@ -54,19 +54,26 @@ func infoFor(desc *flight.FlightDescriptor, schema *arrow.Schema) *flight.Flight
 // to the batch and releases it.
 func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
 	var parts []arrow.RecordBatch
+	// NewRecordReader retains each slice, so this release leaves the
+	// reader's reference, which StreamChunksFromReader releases once
+	// drained.
+	defer func() {
+		for _, s := range parts {
+			s.Release()
+		}
+	}()
 	// cutForWire lends each slice only until the loop body returns, so the
 	// loop retains each one for the reader.
-	for s := range cutForWire(func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }) {
+	for s, err := range cutForWire(func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }) {
+		// The one-batch source yields no error, and model.Rebatch adds
+		// none, so this branch runs only if one of them changes.
+		if err != nil {
+			return nil, nil, err
+		}
 		s.Retain()
 		parts = append(parts, s)
 	}
-	// NewRecordReader retains each slice, so the release after this call
-	// leaves the reader's reference, which StreamChunksFromReader releases
-	// once drained.
 	rdr, err := array.NewRecordReader(rec.Schema(), parts)
-	for _, s := range parts {
-		s.Release()
-	}
 	if err != nil {
 		return nil, nil, err
 	}
