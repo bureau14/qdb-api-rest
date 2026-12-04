@@ -248,15 +248,14 @@ func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 // retryable failure, as a read is.
 func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) bool) ([]TableSchema, error) {
 	// One Call holds the session across the listing and every lookup,
-	// because one checkout per request is what the pool and the budget are
-	// built around, and Query hands the session back before the names are
-	// read. Tables, then one Call per name, was rejected, because it makes
-	// N+1 checkouts per request, each counted by the budget.
+	// because the pool and the session budget, the process-wide ceiling on
+	// live sessions, are built around one checkout per request. Query hands
+	// the session back before the names are read. Tables, then one Call per
+	// name, was rejected, because it makes N+1 checkouts per request, each
+	// counted by the budget.
 	//
 	// 1. We list the names on the held session.
-	// 2. For each name that admit accepts, we stop when the context has
-	//    ended, then fetch the name's metadata on the same session, in the
-	//    names' order.
+	// 2. We fetch the metadata of each admitted name, in the names' order.
 	// 3. Any failed lookup fails the listing.
 	var out []TableSchema
 	// A listing is a read, and a retry re-runs the whole closure on a
@@ -283,8 +282,9 @@ func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) b
 			schema, err := s.tableSchema(name)
 			// 3. fail on any lookup
 			// An admitted table that vanishes between the two calls fails
-			// the listing too, because the request would be inconsistent
-			// and the case is extreme.
+			// the listing too. Skipping it was rejected, because it needs
+			// an errors.Is per lookup for a case that does not happen in
+			// practice.
 			if err != nil {
 				return err
 			}
