@@ -396,8 +396,9 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 }
 
 // TestRebatchValueBytesBoundaries checks the boundaries of the byte cut: a
-// batch whose weight equals max passes through, a batch one byte over max
-// is cut, and a row heavier than max goes out alone.
+// batch whose weight equals max passes through as it is, a batch one byte
+// over max is cut, a slice whose weight equals max keeps its last row, and
+// a row heavier than max goes out alone.
 func TestRebatchValueBytesBoundaries(t *testing.T) {
 	rows := []struct {
 		name string
@@ -406,10 +407,14 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 		// so each boundary is exact whatever the sizes of the layout.
 		max  func(w []int64) int64
 		want []int64
+		// through says that the one batch Rebatch yields is the source
+		// batch itself, which a slice of all its rows is not.
+		through bool
 	}{
-		{"weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) }, []int64{3}},
-		{"one byte over max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) - 1 }, []int64{2, 1}},
-		{"one row heavier than max", []int{10, 1000, 10, 10}, func(w []int64) int64 { return w[1] - 1 }, []int64{1, 1, 2}},
+		{"weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) }, []int64{3}, true},
+		{"one byte over max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) - 1 }, []int64{2, 1}, false},
+		{"slice weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return w[0] + w[1] }, []int64{2, 1}, false},
+		{"one row heavier than max", []int{10, 1000, 10, 10}, func(w []int64) int64 { return w[1] - 1 }, []int64{1, 1, 2}, false},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -422,15 +427,17 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 			max := r.max(WeighValueBytes(rec))
 			src := func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }
 			var counts []int64
+			through := false
 			for b, err := range Rebatch(src, max, WeighValueBytes) {
 				if err != nil {
 					t.Fatal(err)
 				}
 				counts = append(counts, b.NumRows())
+				through = through || b == rec
 			}
 			rec.Release()
-			if !slices.Equal(counts, r.want) {
-				t.Fatalf("max %d: want batches of %v rows, got %v", max, r.want, counts)
+			if !slices.Equal(counts, r.want) || through != r.through {
+				t.Fatalf("max %d: want batches of %v rows, the source passed through %v, got %v and %v", max, r.want, r.through, counts, through)
 			}
 			mem.AssertSize(t, 0)
 		})
