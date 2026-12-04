@@ -20,8 +20,8 @@ Scope: the neutral table representation. Package-wide Go rules:
   name, and `MaxBatchSize` is the largest.
 - Every result is a `Batches`, a sequence of lent record batches that is
   never empty. Its doc comment holds the lending rules.
-- `Rebatch` cuts each batch of any `Batches` that weighs more than a bound
-  under a weight function into zero-copy slices within the bound. A
+- `Rebatch` cuts a batch that weighs more than a bound into zero-copy
+  slices within the bound. A weight function says what each row weighs. A
   single row that alone weighs more goes out on its own. `WeighOne` makes
   the bound a row count, and `WeighValueBytes` makes it the value bytes of
   an IPC message, without its bitmaps, padding and metadata. `Rebatch`
