@@ -164,16 +164,17 @@ func (v *service) DoGet(t *flight.Ticket, stream flight.FlightService_DoGetServe
 	// schema handoff before the first chunk, and a channel that carries
 	// whether an error came before the first byte.
 	//
-	// 1. We decode the ticket, and hand a ticket that is not a statement to
-	//    the router.
-	// 2. We find the user.
+	// 1. We decode the ticket. A ticket that is not a statement carries
+	//    another Flight SQL command, such as a catalog listing, which
+	//    arrow-go's router dispatches.
+	// 2. We find the user from the claims of the auth edge, because the
+	//    statement runs as that user.
 	// 3. We run the query with the Flight writer inside the sink. The sink
 	//    cuts each batch by bytes, so a client with gRPC's default receive
 	//    limit reads every message except one that holds a single oversized
 	//    row.
-	// 4. On a failed stream, we answer INTERNAL, or the context's code when
-	//    the client left. The client sees only the closing status, so the
-	//    error goes to the log.
+	// 4. On a failed stream, we log the error and answer INTERNAL with its
+	//    message, or the context's code when the client left.
 	// 5. On a run that failed before the sink, we answer statusOf's code.
 	start := time.Now()
 	ctx := stream.Context()
@@ -198,8 +199,9 @@ func (v *service) DoGet(t *flight.Ticket, stream flight.FlightService_DoGetServe
 	err = query.Run(ctx, u, string(ticket.GetStatementHandle()), model.BatchSize, func(batches model.Batches) error {
 		var w *flight.Writer
 		sent := false
-		// query.Run cuts the rows and cutForWire then cuts the bytes,
-		// because only gRPC limits the size of a message.
+		// query.Run cuts the rows on every plane, and cutForWire cuts the
+		// bytes on the Flight plane alone, because the HTTP plane has no
+		// limit on the size of a message.
 		for rec, err := range cutForWire(batches) {
 			if err != nil {
 				streamErr = err
