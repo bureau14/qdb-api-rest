@@ -17,16 +17,16 @@ import (
 	"github.com/bureau14/qdb-api-rest/internal/query"
 )
 
-// maxBodyBytes caps every body that readBody reads. A QuasarDB query is
+// MaxBodyBytes caps every body that readBody reads. A QuasarDB query is
 // a line of text and a login is two fields, so a cap sized for one line
 // bounds what a request can make the server read.
-const maxBodyBytes = 1 << 20
+const MaxBodyBytes = 1 << 20
 
 // readBody reads a capped request body whole. It answers 413 over the
 // cap and 400 when the body cannot be read. A false result means the
 // response has been written.
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
