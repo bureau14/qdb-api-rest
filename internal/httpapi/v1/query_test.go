@@ -355,9 +355,10 @@ func TestQueryErrors(t *testing.T) {
 			// without a token is still 401.
 			{"over the cap, no token", "", "", queryBody(strings.Repeat("x", httpapi.MaxBodyBytes)), http.StatusUnauthorized, http.StatusUnauthorized},
 			// A body of exactly the cap passes both reads and DuckDB runs the
-			// query, so a smaller cap in v1 or v2 fails this row. The native
-			// engine refuses a query text this long, so the row runs on
-			// DuckDB.
+			// query. v2 reads the query text, 12 bytes shorter than the body,
+			// so a smaller v1 cap fails this row, and so does a v2 cap more
+			// than 12 bytes smaller. The native engine refuses a query text
+			// this long, so the row runs on DuckDB.
 			{"at the cap", "Bearer " + token, "", queryBody("#sql SELECT 1" + strings.Repeat(" ", httpapi.MaxBodyBytes-len(queryBody("#sql SELECT 1")))), http.StatusOK, 0},
 			// Each invalid UTF-8 byte decodes to the 3 bytes of U+FFFD, so a
 			// body of 400 KB decodes past the cap. v2 answers 413, which v1
