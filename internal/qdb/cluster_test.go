@@ -354,17 +354,20 @@ func TestTables(t *testing.T) {
 }
 
 // TestTableSchemas: on both clusters, TableSchemas answers the table its
-// predicate admits and no other. The table was created as the user with
-// one column of every type, and its schema holds $timestamp, then its
-// columns in the binding's Arrow types, the symtable on its symbol column,
-// and the shard size and TTL it was created with.
+// predicate admits and fetches no metadata for the tables it rejects. The
+// table was created as the user with one column of every type, and its
+// schema holds $timestamp, then its columns in the binding's Arrow types,
+// the symtable on its symbol column, and the shard size and TTL it was
+// created with.
 func TestTableSchemas(t *testing.T) {
 	// The test creates, lists and compares in order.
 	//
 	// 1. It creates one table with every type word, a symtable on the
-	//    symbol column and a one-hour shard, and a second table that the
-	//    predicate rejects, both removed on cleanup.
-	// 2. It lists with a predicate that admits the first table alone.
+	//    symbol column and a one-hour shard, and two tables that the
+	//    predicate rejects, all removed on cleanup.
+	// 2. It lists with a predicate that admits the first table alone and
+	//    drops the two rejected tables on its first call, so a lookup of a
+	//    rejected name fails the listing.
 	// 3. It compares the fields against a schema built here from the
 	//    columns.
 	// 4. It compares the shard size and the TTL.
@@ -375,14 +378,16 @@ func TestTableSchemas(t *testing.T) {
 		ctx := context.Background()
 
 		// 1. create the tables
-		// Both are named qdbtest_ for the sweep, as TestTables names its
+		// All are named qdbtest_ for the sweep, as TestTables names its
 		// table.
 		name := fmt.Sprintf("qdbtest_schemas_%d", time.Now().UnixNano())
-		other := name + "_other"
-		if err := c.CreateTable(ctx, u, other, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
-			t.Fatalf("create %s: %v", other, err)
+		rejected := []string{name + "_rejected_a", name + "_rejected_b"}
+		for _, r := range rejected {
+			if err := c.CreateTable(ctx, u, r, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+				t.Fatalf("create %s: %v", r, err)
+			}
+			t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, r) })
 		}
-		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, other) })
 		symtable := name + "_sym"
 		cols := []Column{
 			{Name: "b", Type: "blob"},
@@ -398,12 +403,24 @@ func TestTableSchemas(t *testing.T) {
 		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
 		// 2. list the admitted table
-		got, err := c.TableSchemas(ctx, u, func(n string) bool { return n == name })
+		// At most one rejected table comes before the first call in the
+		// listing, so a lookup that ran for every name would meet at least
+		// one dropped table and fail with not found.
+		dropped := false
+		got, err := c.TableSchemas(ctx, u, func(n string) bool {
+			if !dropped {
+				dropped = true
+				for _, r := range rejected {
+					if err := c.RemoveTable(context.Background(), u, r); err != nil {
+						t.Errorf("drop %s: %v", r, err)
+					}
+				}
+			}
+			return n == name
+		})
 		if err != nil {
 			t.Fatalf("table schemas: %v", err)
 		}
-		// The listing also holds the second table, so one entry shows that
-		// the predicate kept it out.
 		if len(got) != 1 || got[0].Name != name {
 			t.Fatalf("want %s alone, got %d entries", name, len(got))
 		}
@@ -446,33 +463,31 @@ func TestTableSchemasStopsWhenCancelled(t *testing.T) {
 		defer closeCluster(t, c)
 		u := userOf(spec)
 
-		// Two tables keep at least two names in the listing whatever qdbd
-		// lists of its own, so a check after the lookups would call the
-		// predicate twice.
-		prefix := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
-		for _, name := range []string{prefix + "_a", prefix + "_b"} {
-			if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
-				t.Fatalf("create %s: %v", name, err)
-			}
-			t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+		name := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
+		if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+			t.Fatalf("create %s: %v", name, err)
 		}
+		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		calls := 0
-		// The predicate counts its calls, ends the context and admits the
-		// name, so the check before that name's lookup sees the ended
-		// context.
-		_, err := c.TableSchemas(ctx, u, func(string) bool {
-			calls++
+		// For its own table, the predicate ends the context, drops the
+		// table and admits it. A lookup of that name now fails with not
+		// found, so only a check between the predicate and the lookup
+		// answers the context's error.
+		_, err := c.TableSchemas(ctx, u, func(n string) bool {
+			if n != name {
+				return false
+			}
 			cancel()
+			if err := c.RemoveTable(context.Background(), u, n); err != nil {
+				t.Errorf("drop %s: %v", n, err)
+			}
 			return true
 		})
-		// Call passes the caller's cancellation through without a retry,
-		// and one call shows that the listing stopped before the next
-		// name.
-		if !errors.Is(err, context.Canceled) || calls != 1 {
-			t.Fatalf("want context.Canceled after one call, got %v after %d", err, calls)
+		// Call passes the caller's cancellation through without a retry.
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("want context.Canceled, got %v", err)
 		}
 	})
 }
