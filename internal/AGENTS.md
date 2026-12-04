@@ -296,10 +296,10 @@ decisions are in `docs/adr/`.
   imports `internal/olap`. Test bodies carry inline comments (root
   `AGENTS.md`, "Code comments") wherever a line's purpose is not
   evident from the assertion.
-- Data-shaped behaviour gets property tests (`pgregory.net/rapid`). A
-  behaviour that a test in the process reaches is tested there, a wire
-  shape included, and the e2e harness (`tests/e2e/`) holds what only the
-  running binary shows (owner, 2026-12-04).
+- Data-shaped behaviour gets property tests (`pgregory.net/rapid`). A Go
+  test in the process covers every behaviour it can reach, wire shapes
+  included. The e2e harness (`tests/e2e/`) holds only what the running
+  binary alone shows (owner, 2026-12-04).
 - `TestBatchSize` checks in process how many rows each batch holds on
   the query route and the table reader, and no e2e step checks it
   (owner, 2026-11-30).
