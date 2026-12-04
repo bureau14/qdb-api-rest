@@ -136,7 +136,12 @@ func (s *Server) GetSchemaStatement(ctx context.Context, q flightsql.StatementQu
 // message. grpc-go clients refuse a message over 4 MiB unless they raise
 // their limit, and the 1 MiB of headroom covers the IPC metadata, the
 // buffer padding and the validity bitmaps that model.WeighValueBytes does
-// not count.
+// not count. That overhead grows with the column count, so a result of
+// tens of thousands of columns can pass 4 MiB per message and fail on a
+// default client. No legitimate query reads that many columns, so the
+// headroom stays fixed. A dictionary column's values go out in a message
+// of their own, which the cut does not reach, so a dictionary over 4 MiB
+// also needs a client with a raised limit.
 const maxMessageBytes = 3 << 20
 
 // cutForWire returns the batches of b cut so that no Flight message holds
