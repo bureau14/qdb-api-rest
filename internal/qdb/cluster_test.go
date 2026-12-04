@@ -412,9 +412,9 @@ func TestTableSchemas(t *testing.T) {
 		got, err := c.TableSchemas(ctx, u, func(n string) bool {
 			if !dropped {
 				dropped = true
-				// The default configuration allows 64 sessions, so the
-				// drop leases a second session while the listing holds
-				// one.
+				// The default configuration lets one user hold 8
+				// sessions, so the drop can lease a second session while
+				// the listing holds one.
 				for _, r := range rejected {
 					if err := c.RemoveTable(context.Background(), u, r); err != nil {
 						t.Errorf("drop %s: %v", r, err)
@@ -434,7 +434,7 @@ func TestTableSchemas(t *testing.T) {
 		// 3. compare the fields
 		// Schema.Equal compares the fields with their metadata, so the
 		// symtable key is checked here. It ignores the schema's own
-		// metadata, which step 4 reads.
+		// metadata, which the shard size and TTL checks below read.
 		fields := []arrow.Field{{Name: "$timestamp", Type: qdbapi.TsColumnTimestamp.ArrowType()}}
 		for _, col := range cols {
 			f := arrow.Field{Name: col.Name, Type: columnTypes[col.Type].ArrowType(), Nullable: true}
@@ -476,10 +476,9 @@ func TestTableSchemasStopsWhenCancelled(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		// For its own table, the predicate ends the context, drops the
-		// table and admits it. A lookup of that name now fails with not
-		// found, so only a check between the predicate and the lookup
-		// answers the context's error.
+		// The predicate ends the context and drops its table before it
+		// admits it, so the lookup would fail with not found, and only a
+		// check before the lookup answers the context's error.
 		_, err := c.TableSchemas(ctx, u, func(n string) bool {
 			if n != name {
 				return false
