@@ -124,8 +124,9 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 			total += valueBytes(a.Field(i), start, end)
 		}
 		return total
-	// A row carries a one-byte type id and its row in every child, because
-	// the children of a sparse union are as long as the union.
+	// A row carries a one-byte type id and its row in every child. The
+	// children of a sparse union are sliced to the union's rows, as the
+	// children of a struct are.
 	case *array.SparseUnion:
 		total := n
 		for i := range a.NumFields() {
@@ -134,8 +135,9 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 		return total
 	}
 	// A dictionary column is fixed width too: a row carries its index, and
-	// the dictionary's values go out once in a message of their own. A
-	// boolean row counts a whole byte, which overstates it.
+	// the dictionary's values go out once in a message of their own.
+	// WeighValueBytes measures one row at a time, so a boolean row counts a
+	// whole byte, which overstates it.
 	if fw, ok := arr.DataType().(arrow.FixedWidthDataType); ok {
 		return (n*int64(fw.BitWidth()) + 7) / 8
 	}
@@ -143,14 +145,14 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 	// bytes of its buffers spread over its rows. That overstates a slice,
 	// whose sum includes the whole parent buffers. It understates a string
 	// or binary view, whose data buffers the IPC writer sends whole with
-	// every slice, but neither engine answers views.
+	// every slice, but neither the native engine nor DuckDB answers views.
 	return util.TotalArraySize(arr) * n / int64(arr.Len())
 }
 
 // WeighValueBytes weighs each row by the bytes its values carry in an IPC
 // message, so Rebatch cuts by message size. Validity bitmaps, padding and
 // message metadata are not counted, and the caller's bound leaves room for
-// them.
+// them, as maxMessageBytes of the Flight server does.
 func WeighValueBytes(rec arrow.RecordBatch) []int64 {
 	w := make([]int64, rec.NumRows())
 	for _, col := range rec.Columns() {
@@ -184,7 +186,7 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 	// row that would take it past max.
 	//
 	// 1. An error passes through before any weighing, because its batch is
-	//    nil.
+	//    nil. It is the last element of src, so the sequence ends with it.
 	// 2. A batch whose weights fit in max passes through as it is, so a
 	//    batch of no rows keeps the schema in front of every receiver.
 	// 3. A larger batch is cut into slices, each lent like the source batch
@@ -192,8 +194,9 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 	//    row, so a row heavier than max goes out alone and the walk cannot
 	//    stall.
 
-	// A max below 1 admits no row of weight 1. Every caller passes a
-	// checked size or a constant.
+	// A max below 1 fits no row, so every row would go out alone. Every
+	// caller passes a checked size or a constant, so such a max is a
+	// caller's bug.
 	if max < 1 {
 		panic(fmt.Sprintf("model: rebatch bound %d is below 1", max))
 	}
