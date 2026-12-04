@@ -380,6 +380,8 @@ func TestStatement(t *testing.T) {
 func TestStatementWideRowsFitDefaultReceiveLimit(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		s := newServer(t, f)
+		// qdbflight.Dial sets no receive option, so the client keeps gRPC's
+		// default limit of 4 MiB per message.
 		cl := qdbflight.Dial(t, s.srv.Addr().String())
 		ctx, err := cl.Client.AuthenticateBasicToken(s.ctx, s.user.Username, s.user.SecretKey)
 		if err != nil {
