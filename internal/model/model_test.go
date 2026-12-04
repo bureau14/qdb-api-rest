@@ -246,10 +246,11 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 // carries rec, as the Flight writer of DoGet encodes it: its buffers with
 // their padding, without the metadata in front of them. A dictionary
 // column adds only its indices, because the writer sends the dictionary's
-// values in a message of their own. The body can exceed the values by up
-// to 63 bytes per buffer: when a column starts at the first row of its
-// buffer, the writer sends the buffer whole if it is no longer than its
-// used length rounded up to 64 bytes.
+// values in a message of their own. The writer pads a buffer of a sliced
+// column to 8 bytes. It sends the buffer of a column that starts at the
+// buffer's first row whole when the buffer is no longer than its used
+// length rounded up to 64 bytes. The body can therefore exceed the values
+// by up to 63 bytes per buffer.
 func bodyBytes(t interface{ Fatal(...any) }, rec arrow.RecordBatch) int64 {
 	p, err := ipc.GetRecordBatchPayload(rec)
 	if err != nil {
@@ -294,17 +295,16 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 	//    batch holds the source's one live batch and nothing more. It
 	//    records each batch's weight, body length and row numbers while the
 	//    batch is lent.
-	// 3. It checks that each batch weighs at most max unless it is one row,
-	//    that the weight is at most the body length and short of it by at
-	//    most the slack, that the row numbers count up from 0, and that a
-	//    drawn error comes last.
+	// 3. It checks the bound of each batch, the weight of each batch
+	//    against its body, the order of the rows and the place of the error.
 	// 4. After the sequence ends, the checked allocator holds no bytes.
 
 	// The body holds what WeighValueBytes leaves out: one more offset in
 	// each of the three offset buffers of a wide batch, and up to 63 bytes
-	// after each of its ten buffers, as bodyBytes says. The drawn rows have
-	// no nulls, and the writer drops the bitmap of a column without nulls.
-	const slack = 3*4 + 10*63
+	// after each of the six buffers that hold data, as bodyBytes says. The
+	// drawn rows have no nulls, and the writer drops the bitmap of a column
+	// without nulls, so the four bitmaps add nothing.
+	const slack = 3*4 + 6*63
 	rapid.Check(t, func(t *rapid.T) {
 		// 1. draw the cells
 		row := rapid.Custom(func(t *rapid.T) wideRow {
@@ -469,17 +469,16 @@ func layoutColumn(t *testing.T, mem memory.Allocator, dt arrow.DataType, n int, 
 // TestWeighValueBytesTracksIPCBodyPerLayout checks, for each Arrow layout
 // that the native engine or DuckDB answers, that WeighValueBytes of a
 // sliced column weighs at most the IPC body the writer sends for it, and
-// at most a slack for offsets and padding less. A layout it overstates on
-// purpose weighs at least the body.
+// no less than the body minus a slack for offsets and padding. A layout
+// it overstates on purpose weighs at least the body.
 func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 	// The map column has the most buffers, eight, and two of them hold
 	// offsets. The slack allows one more offset of up to 8 bytes, the width
-	// of a large offset, per offset buffer, and up to 63 bytes after each
-	// buffer, as bodyBytes says.
+	// of a large offset, per offset buffer, and the 63 bytes after each
+	// buffer that bodyBytes gives as the most the writer adds. A sliced
+	// column gets at most 7 of them, so the slack is an upper bound.
 	const slack = 2*8 + 8*63
 	// 1000 rows make an undercount of one byte per row exceed the slack.
-	// The slice starts at row 7, which is not a multiple of 8, so the
-	// writer copies even the bits of a boolean column from inside a byte.
 	const rows, skip = 1000, 7
 	// Strings of 0 to 12 bytes make the rows differ in size, so a measure
 	// that reads the wrong rows gets a different total.
