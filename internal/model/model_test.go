@@ -3,10 +3,13 @@ package model
 import (
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"pgregory.net/rapid"
 )
@@ -152,4 +155,278 @@ func TestRebatchSourceErrorEndsSequence(t *testing.T) {
 		t.Fatalf("want batches [2 1 2] then %v, got %v then %v", boom, counts, got)
 	}
 	mem.AssertSize(t, 0)
+}
+
+// wideSchema is the schema of the byte-cut test batches: the row number, a
+// string that starts with the row number, and a list of strings.
+var wideSchema = arrow.NewSchema([]arrow.Field{
+	{Name: "n", Type: arrow.PrimitiveTypes.Int64},
+	{Name: "s", Type: arrow.BinaryTypes.String},
+	{Name: "l", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+}, nil)
+
+// wideRow is the drawn content of one row of a wide batch: the padding
+// after the row number in its string, and the lengths of the strings in
+// its list.
+type wideRow struct {
+	pad  int
+	list []int
+}
+
+// skippedRow is the content of each row that wideBatch slices off. It
+// weighs more than most drawn rows, so a measure that reads the rows
+// before a slice's offset gets a wrong weight.
+var skippedRow = wideRow{pad: 500, list: []int{200, 200}}
+
+// wideBatch returns a batch of rows numbered from first, allocated from
+// mem. It builds skip rows of skippedRow in front of them and slices them
+// off, so the batch it returns has an offset of skip. The caller releases
+// it.
+func wideBatch(mem memory.Allocator, first, skip int, rows []wideRow) arrow.RecordBatch {
+	nb := array.NewInt64Builder(mem)
+	defer nb.Release()
+	sb := array.NewStringBuilder(mem)
+	defer sb.Release()
+	lb := array.NewListBuilder(mem, arrow.BinaryTypes.String)
+	defer lb.Release()
+	vb := lb.ValueBuilder().(*array.StringBuilder)
+
+	all := append(slices.Repeat([]wideRow{skippedRow}, skip), rows...)
+	for i, r := range all {
+		// The skipped rows get negative numbers, which no drawn row has.
+		num := first + i - skip
+		nb.Append(int64(num))
+		sb.Append(strconv.Itoa(num) + ":" + strings.Repeat("x", r.pad))
+		lb.Append(true)
+		for _, k := range r.list {
+			vb.Append(strings.Repeat("y", k))
+		}
+	}
+	cols := []arrow.Array{nb.NewArray(), sb.NewArray(), lb.NewArray()}
+	rec := array.NewRecordBatch(wideSchema, cols, int64(len(all)))
+	for _, c := range cols {
+		c.Release()
+	}
+	defer rec.Release()
+	return rec.NewSlice(int64(skip), int64(len(all)))
+}
+
+// wideSource returns a Batches of one wide batch per source, numbered
+// across the batches, each sliced at its offset in skips, and an error
+// after them when err is not nil. It releases each batch after yield
+// returns, as the lent sequences of internal/qdb and internal/olap do.
+func wideSource(mem memory.Allocator, sources [][]wideRow, skips []int, err error) Batches {
+	return func(yield func(arrow.RecordBatch, error) bool) {
+		first := 0
+		for i, rows := range sources {
+			rec := wideBatch(mem, first, skips[i], rows)
+			first += len(rows)
+			more := yield(rec, nil)
+			rec.Release()
+			if !more {
+				return
+			}
+		}
+		if err != nil {
+			yield(nil, err)
+		}
+	}
+}
+
+// byteCounter is an io.Writer that counts the bytes written to it.
+type byteCounter int64
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
+}
+
+// messageBytes returns the length of the IPC message that carries rec, as
+// the Flight writer of DoGet encodes it.
+func messageBytes(t *rapid.T, rec arrow.RecordBatch) int64 {
+	p, err := ipc.GetRecordBatchPayload(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release()
+	var c byteCounter
+	if _, err := p.WritePayload(&c); err != nil {
+		t.Fatal(err)
+	}
+	return int64(c)
+}
+
+// sum returns the total of the weights w.
+func sum(w []int64) int64 {
+	var total int64
+	for _, x := range w {
+		total += x
+	}
+	return total
+}
+
+// TestRebatchValueBytesSlicesRowsInOrder checks that Rebatch under
+// WeighValueBytes returns every source row once, in order, in batches
+// whose value bytes stay within max unless a batch is one row, for sliced
+// sources and an error element, without copying a row and without leaking
+// a buffer.
+func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
+	// The rows are numbered across the sources, so the values read back
+	// show the order. arrow-go's IPC writer encodes each batch the test
+	// receives, so the writer judges the measure, and the test holds no
+	// second copy of the Arrow layouts.
+	//
+	// 1. It draws the rows of each source batch, the offset at which each
+	//    source is sliced, max, whether an error ends the source, and how
+	//    many batches the receiver takes. A row may weigh more than max, so
+	//    the single-row case is drawn too.
+	// 2. It consumes the sequence through a checked allocator, which at each
+	//    batch holds the source's one live batch and nothing more. It
+	//    records each batch's weight, message length and row numbers while
+	//    the batch is lent.
+	// 3. It checks that each batch weighs at most max unless it is one row,
+	//    that the weight is at most the message length and short of it by
+	//    less than the headroom, that the row numbers count up from 0, and
+	//    that a drawn error comes last.
+	// 4. After the sequence ends, the checked allocator holds no bytes.
+
+	// The Flight server leaves 1 MiB under gRPC's 4 MiB message limit for
+	// the bytes that WeighValueBytes does not count.
+	const headroom = 1 << 20
+	rapid.Check(t, func(t *rapid.T) {
+		// 1. draw the cells
+		row := rapid.Custom(func(t *rapid.T) wideRow {
+			return wideRow{
+				pad:  rapid.IntRange(0, 600).Draw(t, "pad"),
+				list: rapid.SliceOfN(rapid.IntRange(0, 300), 0, 4).Draw(t, "list"),
+			}
+		})
+		sources := rapid.SliceOfN(rapid.SliceOfN(row, 0, 20), 1, 8).Draw(t, "sources")
+		skips := rapid.SliceOfN(rapid.IntRange(0, 5), len(sources), len(sources)).Draw(t, "slice offsets")
+		// A max of up to 2000 bytes against rows of up to about 1800 bytes
+		// makes most draws cut some batches and send some rows alone.
+		max := rapid.Int64Range(1, 2000).Draw(t, "max")
+		var boom error
+		if rapid.Bool().Draw(t, "error") {
+			boom = errors.New("boom")
+		}
+		// Zero means the receiver takes every batch.
+		take := rapid.IntRange(0, 10).Draw(t, "batches taken")
+
+		// 2. consume the sequence
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		type seen struct {
+			rows, weight, message int64
+		}
+		var batches []seen
+		var numbers []int64
+		var got error
+		var held int
+		// The source batch is built before yield and released after it, so
+		// its bytes are all the allocator holds while the receiver reads.
+		src := func(yield func(arrow.RecordBatch, error) bool) {
+			for rec, err := range wideSource(mem, sources, skips, boom) {
+				held = mem.CurrentAlloc()
+				if !yield(rec, err) {
+					return
+				}
+			}
+		}
+		for rec, err := range Rebatch(src, max, WeighValueBytes) {
+			if got != nil {
+				t.Fatalf("a batch came after the error %v", got)
+			}
+			if err != nil {
+				got = err
+				continue
+			}
+			if mem.CurrentAlloc() != held {
+				t.Fatalf("%d bytes held at a batch, the source holds %d", mem.CurrentAlloc(), held)
+			}
+			batches = append(batches, seen{rec.NumRows(), sum(WeighValueBytes(rec)), messageBytes(t, rec)})
+			strs := rec.Column(1).(*array.String)
+			for i, n := range rec.Column(0).(*array.Int64).Int64Values() {
+				// The string starts with the row number, so a string column
+				// sliced apart from the number column shows here.
+				if !strings.HasPrefix(strs.Value(i), strconv.FormatInt(n, 10)+":") {
+					t.Fatalf("row %d holds the string %.20q", n, strs.Value(i))
+				}
+				numbers = append(numbers, n)
+			}
+			if len(batches) == take {
+				break
+			}
+		}
+
+		// 3. check the batches
+		for i, b := range batches {
+			if b.weight > max && b.rows > 1 {
+				t.Fatalf("max %d: batch %d of %d rows weighs %d", max, i, b.rows, b.weight)
+			}
+			if b.weight > b.message || b.message-b.weight >= headroom {
+				t.Fatalf("batch %d weighs %d in a message of %d bytes", i, b.weight, b.message)
+			}
+		}
+		for i, n := range numbers {
+			if n != int64(i) {
+				t.Fatalf("row %d holds the number %d", i, n)
+			}
+		}
+		// A receiver that got fewer batches than it would take did not break
+		// out, so every row and the error came back.
+		if take == 0 || len(batches) < take {
+			total := 0
+			for _, rows := range sources {
+				total += len(rows)
+			}
+			if len(numbers) != total || !errors.Is(got, boom) {
+				t.Fatalf("%d rows then %v came back, want %d rows then %v", len(numbers), got, total, boom)
+			}
+		}
+
+		// 4. check for leaks
+		mem.AssertSize(t, 0)
+	})
+}
+
+// TestRebatchValueBytesBoundaries checks the boundaries of the byte cut: a
+// batch whose weight equals max passes through, a batch one byte over max
+// is cut, and a row heavier than max goes out alone.
+func TestRebatchValueBytesBoundaries(t *testing.T) {
+	rows := []struct {
+		name string
+		pads []int
+		// max derives the bound from the weights of the batch's own rows,
+		// so each boundary is exact whatever the sizes of the layout.
+		max  func(w []int64) int64
+		want []int64
+	}{
+		{"weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) }, []int64{3}},
+		{"one byte over max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) - 1 }, []int64{2, 1}},
+		{"one row heavier than max", []int{10, 1000, 10, 10}, func(w []int64) int64 { return w[1] - 1 }, []int64{1, 1, 2}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			var batch []wideRow
+			for _, p := range r.pads {
+				batch = append(batch, wideRow{pad: p})
+			}
+			rec := wideBatch(mem, 0, 0, batch)
+			max := r.max(WeighValueBytes(rec))
+			src := func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }
+			var counts []int64
+			for b, err := range Rebatch(src, max, WeighValueBytes) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts = append(counts, b.NumRows())
+			}
+			rec.Release()
+			if !slices.Equal(counts, r.want) {
+				t.Fatalf("max %d: want batches of %v rows, got %v", max, r.want, counts)
+			}
+			mem.AssertSize(t, 0)
+		})
+	}
 }

@@ -22,5 +22,7 @@ Scope: the neutral table representation. Package-wide Go rules:
   never empty. Its doc comment holds the lending rules.
 - `Rebatch` cuts the batches of any `Batches` into zero-copy slices whose
   rows stay within a bound under a weight function. `WeighOne` makes the
-  bound a row count. It lives here because it is pure Arrow, and
-  `internal/query` calls it on results of `internal/qdb`.
+  bound a row count, and `WeighValueBytes` makes it the bytes an IPC
+  message carries. It lives here because it is pure Arrow, and
+  `internal/query` and `internal/flightsql` call it on results of
+  `internal/qdb`.

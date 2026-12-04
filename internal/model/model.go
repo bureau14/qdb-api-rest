@@ -12,6 +12,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/arrow/util"
 )
 
 // TableBatch is one table's rows: $timestamp first, then the data columns
@@ -74,6 +75,86 @@ func WeighOne(rec arrow.RecordBatch) []int64 {
 	w := make([]int64, rec.NumRows())
 	for i := range w {
 		w[i] = 1
+	}
+	return w
+}
+
+// offsetBytes returns the width of one offset in a string, binary or list
+// layout, and 0 for a fixed-size list, which has no offsets.
+func offsetBytes(dt arrow.DataType) int64 {
+	switch dt.ID() {
+	case arrow.LARGE_STRING, arrow.LARGE_BINARY, arrow.LARGE_LIST:
+		return 8
+	case arrow.FIXED_SIZE_LIST:
+		return 0
+	default:
+		return 4
+	}
+}
+
+// valueBytes returns the bytes the IPC writer writes for the values of the
+// rows of arr from start up to end, end excluded as in NewSlice. Rows count
+// from the first row of arr, which may itself be a slice.
+func valueBytes(arr arrow.Array, start, end int) int64 {
+	// A chain of independent cases over the layout of the column, each
+	// exact for the rows it measures. The fallback comes last, because it
+	// estimates.
+	n := int64(end - start)
+	if n == 0 {
+		return 0
+	}
+	switch a := arr.(type) {
+	// A row carries its value bytes and one offset. The offsets of a slice
+	// count from its parent's values, so only the difference is the size.
+	case array.BinaryLike:
+		last := a.ValueOffset64(end-1) + int64(a.ValueLen(end-1))
+		return last - a.ValueOffset64(start) + n*offsetBytes(a.DataType())
+	// A row carries one offset and the child rows it names, because the IPC
+	// writer writes only the child range of the slice's own rows.
+	case *array.List, *array.LargeList, *array.Map, *array.FixedSizeList:
+		l := a.(array.ListLike)
+		first, _ := l.ValueOffsets(start)
+		_, last := l.ValueOffsets(end - 1)
+		return n*offsetBytes(a.DataType()) + valueBytes(l.ListValues(), int(first), int(last))
+	// The children of a struct are sliced to its rows, so they share the
+	// row range.
+	case *array.Struct:
+		var total int64
+		for i := range a.NumField() {
+			total += valueBytes(a.Field(i), start, end)
+		}
+		return total
+	// A row carries a one-byte type id and its row in every child, because
+	// the children of a sparse union are as long as the union.
+	case *array.SparseUnion:
+		total := n
+		for i := range a.NumFields() {
+			total += valueBytes(a.Field(i), start, end)
+		}
+		return total
+	}
+	// A dictionary column is fixed width too: a row carries its index, and
+	// the dictionary's values go out once in a message of their own. A
+	// boolean row counts a whole byte, which overstates it.
+	if fw, ok := arr.DataType().(arrow.FixedWidthDataType); ok {
+		return (n*int64(fw.BitWidth()) + 7) / 8
+	}
+	// Any other layout, such as a dense union or a list view, counts the
+	// bytes of its buffers spread over its rows. That overstates a slice,
+	// whose sum includes the whole parent buffers.
+	return util.TotalArraySize(arr) * n / int64(arr.Len())
+}
+
+// WeighValueBytes weighs each row by the bytes its values carry in an IPC
+// message, so Rebatch cuts by message size. Validity bitmaps, padding and
+// message metadata are not counted, and the caller's bound leaves room for
+// them.
+func WeighValueBytes(rec arrow.RecordBatch) []int64 {
+	w := make([]int64, rec.NumRows())
+	for _, col := range rec.Columns() {
+		for i := range w {
+			w[i] += valueBytes(col, i, i+1)
+		}
 	}
 	return w
 }
