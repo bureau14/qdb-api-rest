@@ -33,9 +33,10 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   a login) with the binding's message as the detail. The caller's own
   context ending gets nothing on the wire and one debug line. 500 is
   reserved for this process.
-- Every body but the ingest's is read whole through `readBody`, under
-  one cap. The ingest streams its body under a cap of its own
-  (`maxIngestBytes`).
+- Every v2 body but the ingest's is read whole through `readBody`, under
+  one cap, `MaxBodyBytes`. The v1 query reads its body under the same
+  cap, because `readBody` answers in the v2 shape. The ingest streams its
+  body under a cap of its own (`maxIngestBytes`).
 - A route whose resource is a name refines the caller's 400 in its own
   handler, before `writeClusterError` and never inside it. The create
   answers 409 on `qdb.IsTableExists`, and the delete answers 404 on
