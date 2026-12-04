@@ -87,11 +87,8 @@ Each rule below names the function whose comments carry its reason.
   most `maxMessageBytes` of values, cut by `model.Rebatch` under
   `model.WeighValueBytes`, so a client with gRPC's default 4 MiB receive
   limit reads every message. A single row above the bound goes out alone,
-  and the client must raise its limit to read it. The same holds for a
-  result of tens of thousands of columns, whose metadata outgrows the
-  fixed 1 MiB of headroom, and for a dictionary column (a DuckDB ENUM)
-  whose values pass 4 MiB, because they go out in a message the cut does
-  not reach (owner, 2026-12-04).
+  and the client must raise its limit to read it. `maxMessageBytes` says
+  which other results still pass the limit (ADR-0018, Decision 5).
 - The codes of a running query (ADR-0018, Decision 13) are `statusOf`'s,
   which the login shares: the engine's error is INVALID_ARGUMENT with
   its message, an open breaker and a full instance cap are UNAVAILABLE
