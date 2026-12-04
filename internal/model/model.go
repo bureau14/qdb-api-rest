@@ -141,7 +141,9 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 	}
 	// Any other layout, such as a dense union or a list view, counts the
 	// bytes of its buffers spread over its rows. That overstates a slice,
-	// whose sum includes the whole parent buffers.
+	// whose sum includes the whole parent buffers. It understates a string
+	// or binary view, whose data buffers the IPC writer sends whole with
+	// every slice, but neither engine answers views.
 	return util.TotalArraySize(arr) * n / int64(arr.Len())
 }
 
