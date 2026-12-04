@@ -403,9 +403,10 @@ func TestTableSchemas(t *testing.T) {
 		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
 		// 2. list the admitted table
-		// At most one rejected table comes before the first call in the
-		// listing, so a lookup that ran for every name would meet at least
-		// one dropped table and fail with not found.
+		// The predicate drops both rejected tables on its first call. Only
+		// the first listed name can be looked up before that call, so a
+		// listing that looked up every name would look up at least one
+		// rejected table after its drop and fail with not found.
 		dropped := false
 		got, err := c.TableSchemas(ctx, u, func(n string) bool {
 			if !dropped {
