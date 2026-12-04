@@ -257,8 +257,7 @@ func (v *service) DoGet(t *flight.Ticket, stream flight.FlightService_DoGetServe
 	switch {
 	// 4. on a failed stream
 	// INVALID_ARGUMENT for a DuckDB reader error mid-stream was rejected,
-	// because the client cannot act on it after data arrived. Its message
-	// reaches the client as the detail of INTERNAL.
+	// because the client cannot act on it after data arrived.
 	case streamErr != nil:
 		if ctx.Err() != nil {
 			observe.Logger(ctx).DebugContext(ctx, "stream abandoned by the caller", observe.Err(streamErr))
