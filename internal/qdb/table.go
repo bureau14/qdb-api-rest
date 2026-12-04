@@ -249,10 +249,11 @@ func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) bool) ([]TableSchema, error) {
 	// One Call holds the session across the listing and every lookup,
 	// because the pool and the session budget, the process-wide ceiling on
-	// live sessions, are built around one checkout per request. Query hands
-	// the session back before the names are read. Tables, then one Call per
-	// name, was rejected, because it makes N+1 checkouts per request, each
-	// counted by the budget.
+	// live sessions, are built around one checkout per request. The
+	// listing runs s.tables on the held session, because Cluster.Query
+	// hands its session back before its caller reads the names. Tables,
+	// then one Call per name, was rejected, because it makes N+1 checkouts
+	// per request, each counted by the budget.
 	//
 	// 1. We list the names on the held session.
 	// 2. We fetch the metadata of each admitted name, in the names' order.
