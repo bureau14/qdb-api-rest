@@ -23,9 +23,9 @@ and the v2 handlers these routes call are in `internal/httpapi/AGENTS.md`.
   its body, after the token, because the old server authenticated before
   it bound the body. It reads at most `httpapi.MaxBodyBytes`, the v2 cap.
 - No token is 401 `{"code","message"}`, an empty body 422 code 602, and a
-  body that does not decode or exceeds the cap 400 code 400. That is the
-  shape the old server's framework, go-openapi, answered for a body it
-  could not read.
+  body that does not decode or exceeds the cap 400 code 400. The 400 with
+  code 400 is the shape the old server's framework, go-openapi, answered
+  for a body it could not read.
 - The token is the `Authorization` header without one optional,
   case-sensitive `Bearer `, then `?token=`, each forwarded as the v2
   bearer, the first that is not 401 winning. v1 forwards the token and
@@ -59,12 +59,12 @@ and the v2 handlers these routes call are in `internal/httpapi/AGENTS.md`.
   example named the table `tags` and the column `tag`, and the old
   handler wrote neither, so the handler is followed.
 - A v2 401 is 401 `{"code","message"}`, a 400 or 413 is 400
-  `{"message"}`, and anything else, 503 included, is 500 `{"message"}`.
-  v1 caps the raw body at the v2 cap, so a v2 413 comes only from a query
-  text that grows past the cap when decoded. Invalid UTF-8 grows, because
-  each invalid byte decodes to the 3 bytes of U+FFFD. The
-  old server answered 500 when it could not lease a session (owner,
-  2026-11-06).
+  `{"message"}`, and anything else is 500 `{"message"}`. A 503 is 500
+  too, because the old server answered 500 when it could not lease a
+  session (owner, 2026-11-06). v1 caps the raw body at the v2 cap, so a
+  v2 413 comes only from a query text that grows past the cap when
+  decoded. Invalid UTF-8 grows, because each invalid byte decodes to the
+  3 bytes of U+FFFD.
 - Every body goes through `writeV1JSON`, which encodes as the old server
   did: no HTML escaping and a trailing newline.
 - Tests: one test per route over `cluster.Each`, each row at both
