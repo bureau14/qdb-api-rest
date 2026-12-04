@@ -147,15 +147,15 @@ func (s *Server) GetFlightInfoTables(_ context.Context, cmd flightsql.GetTables,
 	return infoFor(desc, schema), nil
 }
 
-// DoGetTables answers one row per table the cluster lists for the caller
-// whose name the request's table name pattern matches, under catalog qdb,
-// schema main and type TABLE. The result is empty when the request's
-// catalog, schema pattern or table types exclude the cluster. With
+// DoGetTables answers one row per table that the cluster lists for the
+// caller and whose name matches the request's table name pattern, under
+// catalog qdb, schema main and type TABLE. The result is empty when the
+// request's catalog, schema pattern or table types exclude the cluster. With
 // include_schema each row carries the table's schema as IPC bytes in
 // table_schema.
 func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arrow.Schema, <-chan flight.StreamChunk, error) {
-	// The listing is the cluster's, and the pattern is applied in Go,
-	// because `show tables` has no filtered form.
+	// The cluster lists every table, because `show tables` has no filtered
+	// form, so DoGetTables applies the pattern in Go.
 	//
 	// 1. We answer the empty result when the request excludes the cluster,
 	//    because that answer needs no listing.
@@ -192,16 +192,15 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	// likePattern compiles the pattern on each call, so a listing compiles
 	// it once per listed name. A catalog call is rare enough for that.
 	admit := func(name string) bool { return likePattern(cmd.GetTableNameFilterPattern(), name) }
+	var tables []qdb.TableSchema
 	// The plain listing calls Cluster.Tables, because the schemas cost one
 	// metadata call per table and a plain listing should not pay it.
-	// INTERNAL is the answered code, because nothing in the request reaches
-	// the engine as text. INVALID_ARGUMENT, which DoGet answers for a
-	// failed statement, was rejected, because it blames the caller for a
-	// request that has no text.
-	var tables []qdb.TableSchema
 	if withSchema {
 		var err error
 		if tables, err = qdb.ClusterFrom(ctx).TableSchemas(ctx, u, admit); err != nil {
+			// INTERNAL, because nothing in the request reaches the engine as
+			// text. INVALID_ARGUMENT, which DoGet answers for a failed
+			// statement, was rejected, because it blames the caller.
 			return nil, nil, statusOf(ctx, err, codes.Internal)
 		}
 	} else {
@@ -219,16 +218,14 @@ func (s *Server) DoGetTables(ctx context.Context, cmd flightsql.GetTables) (*arr
 	}
 
 	// 4. write the rows
-	// The schema goes out as flight.SerializeSchema writes it, a
-	// schema-only IPC stream, because that is the form every Flight
-	// implementation reads back. Ignoring the flag and answering four
-	// columns was rejected, because the driver would read a result that
-	// differs from the schema GetSchema promised.
 	for _, t := range tables {
 		b.Field(0).(*array.StringBuilder).Append(catalogName)
 		b.Field(1).(*array.StringBuilder).Append(schemaName)
 		b.Field(2).(*array.StringBuilder).Append(t.Name)
 		b.Field(3).(*array.StringBuilder).Append(tableType)
+		// Ignoring the flag was rejected, because the driver would read a
+		// result unlike the schema GetSchema promised. SerializeSchema
+		// writes the form every Flight implementation reads back.
 		if withSchema {
 			b.Field(4).(*array.BinaryBuilder).Append(flight.SerializeSchema(t.Schema, memory.DefaultAllocator))
 		}
