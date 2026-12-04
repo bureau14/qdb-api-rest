@@ -204,9 +204,9 @@ func (v *service) DoGet(t *flight.Ticket, stream flight.FlightService_DoGetServe
 	err = query.Run(ctx, u, string(ticket.GetStatementHandle()), model.BatchSize, func(batches model.Batches) error {
 		var w *flight.Writer
 		sent := false
-		// query.Run cuts the rows on every plane, and cutForWire cuts the
-		// bytes on the Flight plane alone, because the HTTP plane has no
-		// limit on the size of a message.
+		// query.Run cuts the rows for the HTTP API and the Flight server
+		// alike, and cutForWire cuts the bytes for the Flight server alone,
+		// because HTTP has no limit on the size of a message.
 		for rec, err := range cutForWire(batches) {
 			if err != nil {
 				streamErr = err
