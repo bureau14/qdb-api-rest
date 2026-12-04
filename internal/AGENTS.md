@@ -297,9 +297,10 @@ decisions are in `docs/adr/`.
   `AGENTS.md`, "Code comments") wherever a line's purpose is not
   evident from the assertion.
 - Data-shaped behaviour gets property tests (`pgregory.net/rapid`). A Go
-  test in the process covers every behaviour it can reach, wire shapes
-  included. The e2e harness (`tests/e2e/`) holds only what the running
-  binary alone shows (owner, 2026-12-04).
+  test in the process covers every behaviour it can reach, the status and
+  body of an HTTP or Flight answer included. The e2e harness
+  (`tests/e2e/`) holds only what the running binary alone shows, such as
+  its flags, its startup and its shutdown (owner, 2026-12-04).
 - `TestBatchSize` checks in process how many rows each batch holds on
   the query route and the table reader, and no e2e step checks it
   (owner, 2026-11-30).
