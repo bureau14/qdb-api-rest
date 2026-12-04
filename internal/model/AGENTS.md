@@ -24,6 +24,7 @@ Scope: the neutral table representation. Package-wide Go rules:
   under a weight function into zero-copy slices within the bound. A
   single row that alone weighs more goes out on its own. `WeighOne` makes
   the bound a row count, and `WeighValueBytes` makes it the value bytes of
-  an IPC message, without its bitmaps, padding and metadata. It lives here
-  because it is pure Arrow. `internal/query` calls it on every result, and
-  `internal/flightsql` on what it writes to the Flight wire.
+  an IPC message, without its bitmaps, padding and metadata. `Rebatch`
+  lives here because it is pure Arrow. `internal/query` calls `Rebatch` on
+  every result, and `internal/flightsql` calls it on every batch it writes
+  to the Flight wire.
