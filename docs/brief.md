@@ -296,6 +296,8 @@ specification.
   tokens in URLs.
 - Request: `{"query": "..."}`, the object form the Grafana plugin sends.
   A bare JSON string is not accepted.
+- A body over 1 MiB, the v2 body cap, is 400 `{"code":400,"message"}`.
+  The old server read a body of any size.
 - Response 200: `{"tables": [{"name": "...", "columns": [{"data": [...],
 "name": "...", "type": "..."}]}]}`. A column's keys come in the order
   `data`, `name`, `type`, and an empty table name is omitted.
@@ -326,8 +328,10 @@ specification.
     and any query starting with those four bytes (`finder ...`, for
     example) is routed too. A find answers each table with
     `"columns":null`.
-- Errors 400/500: `{"message": "..."}`. A token failure is 401
-  `{"code":401,"message":"..."}`.
+- Errors: a token failure is 401 `{"code":401,"message":"..."}`, an empty
+  body 422 `{"code":602,"message":"..."}`, and a body that does not
+  decode or exceeds the cap 400 `{"code":400,"message":"..."}`. Every
+  other 400 and every 500 is `{"message": "..."}`.
 
 ### GET /api/v1/tags
 
@@ -361,6 +365,7 @@ this list.
 | the v1 token lives `auth.access_ttl`, where the old server's lived 12 hours                                     | POST /api/v1/login, above |
 | bad credentials on a secured cluster are `401` at login, not a blind `200`                                      | ADR-0011                  |
 | `Accept-Encoding` is negotiated as v2 does, zstd included, where the old server gzipped on the substring `gzip` | POST /api/v1/query, above |
+| a query body over 1 MiB is `400`, where the old server read any size                                            | POST /api/v1/query, above |
 | the dropped endpoints answer `404`                                                                              | Explicitly dropped, below |
 
 ### Explicitly dropped
