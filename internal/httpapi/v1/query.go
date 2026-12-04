@@ -77,11 +77,9 @@ func writeV2Failure(w http.ResponseWriter, rec *httptest.ResponseRecorder) int {
 	case http.StatusUnauthorized:
 		writeV1JSON(w, rec.Code, v1AuthError{Code: rec.Code, Message: problem.Detail})
 		return rec.Code
-	// A v2 413 reaches v1 when the decoded query text is longer than the
-	// v2 cap. That happens with invalid UTF-8, because the JSON decoder
-	// turns each invalid byte into the 3 bytes of U+FFFD. An oversized
-	// query text is the caller's error, so v1 answers it as it answers a
-	// v2 400.
+	// A v2 413 means the decoded query text grew past the v2 cap, as
+	// invalid UTF-8 does, because each invalid byte decodes to the 3 bytes
+	// of U+FFFD. That is the caller's error, so v1 answers it as a v2 400.
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		writeV1JSON(w, http.StatusBadRequest, v1Error{Message: problem.Detail})
 		return http.StatusBadRequest
@@ -117,10 +115,10 @@ func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 	// 1. We take the tokens, and answer 401 when there are none. The old
 	//    server authenticated before it bound the body, so the token check
 	//    comes before the read.
-	// 2. We read the body, at most the v2 body cap, and decode {"query"}.
-	// 3. We call the v2 find for a find query, or the v2 query for Arrow.
-	// 4. We convert the answer into the old body, or the failure into the
-	//    old shapes.
+	// 2. We read the body and decode {"query"}.
+	// 3. We call the v2 find for a find query, or the v2 query for Arrow,
+	//    and answer a v2 failure in the old shapes.
+	// 4. We convert the answer into the old body.
 	ctx := r.Context()
 
 	// 1. take the tokens
@@ -136,9 +134,9 @@ func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 	// the v2 cap, and writeV2Failure answers the v2 413 with 400
 	// {"message"}.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpapi.MaxBodyBytes))
-	// A read fails on a body over the cap, as on any body it cannot read,
-	// and the handler answers both with 400 and code 400, the old server's
-	// answer for a body it could not read.
+	// The read fails on a body over the cap as on any unreadable body.
+	// Both answer 400 with code 400, which the old server answered for a
+	// body it could not read.
 	if err != nil {
 		writeV1JSON(w, http.StatusBadRequest, v1AuthError{Code: http.StatusBadRequest, Message: err.Error()})
 		return http.StatusBadRequest
@@ -171,10 +169,9 @@ func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 	// 4. convert the answer
 	tables, err := convert(rec.Body)
 	if err != nil {
-		// convert fails on a column type that readV1Tables cannot write as
-		// a v1 column, or on a find answer it cannot decode. Both are 500,
-		// the status v2 answers when its encoder meets a column type it
-		// cannot write.
+		// convert fails on a column type readV1Tables cannot write or on a
+		// find answer it cannot decode. Both are failures of this process,
+		// which v2 also answers 500.
 		writeV1JSON(w, http.StatusInternalServerError, v1Error{Message: err.Error()})
 		return http.StatusInternalServerError
 	}
