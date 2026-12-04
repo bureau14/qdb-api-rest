@@ -137,7 +137,9 @@ decisions are in `docs/adr/`.
   on a symbol field and the shard size and TTL on the schema, under the
   `Meta*` keys of `table.go`. It runs through one leased session. Any
   failed lookup fails the listing, and an ended context stops it before
-  the next lookup. `TableSchemas` and `schemaOfMetadata` say why. `Cluster.Table` is one
+  the next lookup. `TableSchemas` says why one session holds the listing
+  and its lookups, and `schemaOfMetadata` says why the schema has its
+  shape. `Cluster.Table` is one
   table's schema in the same shape with its tags, through one leased
   session. The shape and its keys
   live here and not in `internal/flightsql`, because both planes answer
