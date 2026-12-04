@@ -90,7 +90,7 @@ func TestRebatchSlicesRowsInOrder(t *testing.T) {
 				}
 			}
 		}
-		for rec, err := range Rebatch(src, n) {
+		for rec, err := range Rebatch(src, int64(n), WeighOne) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +138,7 @@ func TestRebatchSourceErrorEndsSequence(t *testing.T) {
 	var counts []int64
 	var got error
 	// A batch of 3 rows is cut into 2 and 1, and a batch of 2 fits.
-	for rec, err := range Rebatch(lentSource(mem, []int{3, 2}, boom), 2) {
+	for rec, err := range Rebatch(lentSource(mem, []int{3, 2}, boom), 2, WeighOne) {
 		if err != nil {
 			got = err
 			continue

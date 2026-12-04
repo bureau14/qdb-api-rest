@@ -65,35 +65,88 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 	return rec
 }
 
-// Rebatch returns the batches of src, in order, with none above n rows. A
-// batch of at most n rows passes through as it is, and a larger one is cut
-// into zero-copy slices of n rows, the last one shorter. No row is copied.
-// It panics when n is below 1.
-func Rebatch(src Batches, n int) Batches {
-	// A batch size of 0 would cut empty slices without end, and a negative
-	// one would slice backwards. Every caller passes a checked size.
-	if n < 1 {
-		panic(fmt.Sprintf("model: batch size %d is below 1", n))
+// Weigh returns the weight of each row of a batch, in row order. Rebatch
+// keeps the total weight of each batch it yields within its bound.
+type Weigh func(arrow.RecordBatch) []int64
+
+// WeighOne weighs every row 1, so Rebatch cuts by row count.
+func WeighOne(rec arrow.RecordBatch) []int64 {
+	w := make([]int64, rec.NumRows())
+	for i := range w {
+		w[i] = 1
+	}
+	return w
+}
+
+// cutEnd returns the end, excluded, of the longest slice that starts at
+// row start and whose weights w sum to at most max. The slice always holds
+// the row at start, even when that row alone weighs more.
+func cutEnd(w []int64, start int, max int64) int {
+	// The first row is taken whatever it weighs, so a heavy row goes out
+	// alone and the caller's walk always advances.
+	end, total := start+1, w[start]
+	for end < len(w) && total+w[end] <= max {
+		total += w[end]
+		end++
+	}
+	return end
+}
+
+// Rebatch returns the batches of src, in order, each with a total weight
+// of at most max under weigh, except a batch of one row that alone weighs
+// more. A batch that fits passes through as it is, and a larger one is cut
+// into zero-copy slices. No row is copied. It panics when max is below 1.
+func Rebatch(src Batches, max int64, weigh Weigh) Batches {
+	// A greedy cut walks the rows of each batch and ends a slice before the
+	// row that would take it past max.
+	//
+	// 1. An error passes through before any weighing, because its batch is
+	//    nil.
+	// 2. A batch whose weights fit in max passes through as it is, so a
+	//    batch of no rows keeps the schema in front of every receiver.
+	// 3. A larger batch is cut into slices, each lent like the source batch
+	//    and released after yield returns. A slice always takes its first
+	//    row, so a row heavier than max goes out alone and the walk cannot
+	//    stall.
+
+	// A max below 1 admits no row of weight 1. Every caller passes a
+	// checked size or a constant.
+	if max < 1 {
+		panic(fmt.Sprintf("model: rebatch bound %d is below 1", max))
 	}
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		for rec, err := range src {
-			// An error and a batch that fits pass through, and a batch of no
-			// rows keeps the schema in front of every receiver.
-			if err != nil || rec.NumRows() <= int64(n) {
+			// 1. pass an error through
+			if err != nil {
 				if !yield(rec, err) {
 					return
 				}
 				continue
 			}
-			for off := int64(0); off < rec.NumRows(); off += int64(n) {
-				// The slice is lent like the source batch, so it is released
-				// after yield returns.
-				s := rec.NewSlice(off, min(off+int64(n), rec.NumRows()))
+
+			// 2. pass through what fits
+			w := weigh(rec)
+			var total int64
+			for _, x := range w {
+				total += x
+			}
+			if total <= max {
+				if !yield(rec, nil) {
+					return
+				}
+				continue
+			}
+
+			// 3. cut the rest
+			for start := 0; start < len(w); {
+				end := cutEnd(w, start, max)
+				s := rec.NewSlice(int64(start), int64(end))
 				more := yield(s, nil)
 				s.Release()
 				if !more {
 					return
 				}
+				start = end
 			}
 		}
 	}
