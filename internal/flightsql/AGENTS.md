@@ -124,7 +124,8 @@ Each rule below names the function whose comments carry its reason.
   the schema name checked against qdb-duck's `information_schema`.
 - GetTables answers `Cluster.Tables`, or with include_schema
   `Cluster.TableSchemas`, under the request's table name pattern. The
-  pattern is applied in Go, because the server has no filtered form, and
+  pattern is applied in Go, because qdbd's `show tables` has no filtered
+  form, and
   `DoGetTables` passes it to `TableSchemas` as a predicate, so metadata is
   fetched only for the tables that match. qdbd's own `$qdb.` tables are
   listed (owner, 2026-10-22). Each schema is serialized into
