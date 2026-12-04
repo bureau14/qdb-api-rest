@@ -297,8 +297,9 @@ specification.
 - Request: `{"query": "..."}`, the object form the Grafana plugin sends.
   A bare JSON string is not accepted.
 - A body over 1 MiB, the v2 body cap, is 400 `{"code":400,"message"}`.
-  A smaller body whose query text decodes past 1 MiB, as invalid UTF-8
-  does, is 400 `{"message"}`, because v2 refuses the text. The old server
+  A smaller body whose query text grows past 1 MiB when decoded is 400
+  `{"message"}`, because v2 refuses the text. Invalid UTF-8 grows, because
+  each invalid byte decodes to the 3 bytes of U+FFFD. The old server
   read a body of any size.
 - Response 200: `{"tables": [{"name": "...", "columns": [{"data": [...],
 "name": "...", "type": "..."}]}]}`. A column's keys come in the order
