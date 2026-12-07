@@ -110,7 +110,8 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   `ErrUnsupportedType`, the number constraints (`signed`, `unsigned`,
   `floating`, `floatBits`) and three texts. The timestamp text is RFC
   3339 in UTC with nine fixed fractional digits
-  (`2026-06-11T00:00:00.000683000Z`). The date text is the ISO 8601
+  (`2026-06-11T00:00:00.000683000Z`), and `celltext.TimestampLayout`
+  holds its layout. The date text is the ISO 8601
   calendar date (`2026-06-11`). The time-of-day text has nine fixed
   fractional digits, and its hour runs to 24 (`24:00:00.000000000`).
   These texts are facts about the wire, not about one format.
