@@ -60,8 +60,8 @@ func parseWhere(params url.Values) ([]qdb.ColumnEquals, error) {
 		if !ok {
 			continue
 		}
-		// A repeated column is 400, so that a later change can give the
-		// repeated form the meaning OR.
+		// A repeated column is refused, which keeps the repeated form free to
+		// mean OR.
 		if len(values) > 1 {
 			return nil, fmt.Errorf("%s: given %d times, want once", key, len(values))
 		}
@@ -134,9 +134,7 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	// The read runs inside the cluster call's sink, which holds a session
 	// for as long as the client reads.
 	//
-	// 1. It reads the parameters, and a query string that does not parse,
-	//    a bad time, a repeated filter column or a bad batch size is the
-	//    caller's 400.
+	// 1. It reads the parameters, and any error there is the caller's 400.
 	// 2. It reads the table through query.Stream, which bounds the batches
 	//    at the batch size, and the encoder streams them inside the sink
 	//    through counters of bytes and rows that feed the metrics.
@@ -144,9 +142,9 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//    first byte the stream is cut and the failure is only logged.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
-	//    ADR-0010. A filter value that does not parse and a filter that
-	//    qdbd refuses match no row of that table, so they get the 400 that
-	//    the handler passes.
+	//    ADR-0010. writeClusterError classifies neither a filter value that
+	//    does not parse nor a filter that qdbd refuses as an unavailable
+	//    cluster, so both get the 400 that the handler passes.
 
 	// 1. the parameters
 	o, err := readOptions(r.URL.RawQuery)
