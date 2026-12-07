@@ -68,10 +68,11 @@ decisions are in `docs/adr/`.
   aliases the batch's buffers). A missing table, a bad range, an
   unknown requested column, a filter value that does not parse and a
   filter that qdbd refuses fail before the sink runs. A filter is a
-  list of equality pairs (`ColumnEquals`). `whereClause` renders them
-  as the bulk reader's WHERE clause, typed by the columns that the read
-  fetches before it opens the reader, and `celltext.Parse` parses each
-  value as the text formats write a cell. The server refuses only a
+  list of equality pairs (`ColumnEquals`). `whereClause` turns them
+  into the bulk reader's WHERE clause. It takes each column's type from
+  the columns that the read fetches before it opens the reader, and
+  `celltext.Parse` parses each value as the CSV and NDJSON formats
+  write a cell. The server refuses only a
   value that does not parse, because an unquoted number or time must be
   parsed to keep the clause safe. qdbd judges everything else, and
   stricter checks belong in QuasarDB (owner, 2026-12-07). An empty
@@ -184,8 +185,9 @@ decisions are in `docs/adr/`.
   live in `internal/celltext`, which imports no package of the
   repository. The decoders of `internal/encoding` and the table
   reader's filter in `internal/qdb` both parse through it. It is not
-  part of `internal/encoding`, because the encoding tests import
-  `internal/qdb`, so `internal/qdb` cannot import `internal/encoding`
+  part of `internal/encoding`, because `encoding_test.go`, which holds
+  the helpers of the encoding tests, imports `internal/qdb`, so
+  `internal/qdb` cannot import `internal/encoding`
   (owner, 2026-12-07).
 - The embedded DuckDB engine lives in `internal/olap`. Open
   `internal/olap/AGENTS.md` before touching an instance, its attach or
