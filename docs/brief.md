@@ -629,7 +629,7 @@ GET    /api/v2/tables/{name}       the table in the create body's vocabulary, $t
 DELETE /api/v2/tables/{name}       remove table; M2, see Tables below
 GET    /api/v2/tables/{name}/rows  the table reader: the bulk reader streamed batch by batch;
                                    content-negotiated; optional time range and column selection; M2, the contract is the handler's;
-                                   ?where.<column>=<value> keeps the rows equal to each value, joined by AND;
+                                   ?where.<column>=<value> keeps the rows whose column holds the value, and pairs join by AND;
                                    ?batch_size= sets the most rows per batch (ADR-0010)
 PUT    /api/v2/tables/{name}/tags/{tag}    attach the tag to the table; M8
 DELETE /api/v2/tables/{name}/tags/{tag}    detach the tag from the table; M8
