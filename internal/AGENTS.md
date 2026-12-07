@@ -69,8 +69,9 @@ decisions are in `docs/adr/`.
   unknown requested column, a filter value that does not parse and a
   filter that qdbd refuses fail before the sink runs. A filter is a
   list of equality pairs (`ColumnEquals`). `whereClause` turns them
-  into the bulk reader's WHERE clause. It takes each column's type from
-  the columns that the read fetches before it opens the reader, and
+  into the bulk reader's WHERE clause. The read fetches the table's
+  columns before it opens the reader, `whereClause` looks up each
+  pair's column type among them, and
   `celltext.Parse` parses each value as the CSV and NDJSON formats
   write a cell. The server refuses only a
   value that does not parse, because an unquoted number or time must be
@@ -186,7 +187,8 @@ decisions are in `docs/adr/`.
   repository. The decoders of `internal/encoding` and the table
   reader's filter in `internal/qdb` both parse through it. It is not
   part of `internal/encoding`, because `encoding_test.go`, which holds
-  the helpers of the encoding tests, imports `internal/qdb`, so
+  the helpers of the white-box encoding tests in `package encoding`,
+  imports `internal/qdb`, so
   `internal/qdb` cannot import `internal/encoding`
   (owner, 2026-12-07).
 - The embedded DuckDB engine lives in `internal/olap`. Open
