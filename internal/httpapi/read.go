@@ -144,8 +144,9 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//    first byte the stream is cut and the failure is only logged.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
-	//    ADR-0010. Under that table a filter value that does not parse and
-	//    a filter that qdbd refuses are the caller's 400.
+	//    ADR-0010. A filter value that does not parse and a filter that
+	//    qdbd refuses match no row of that table, so they get the 400 that
+	//    the handler passes.
 
 	// 1. the parameters
 	o, err := readOptions(r.URL.RawQuery)
