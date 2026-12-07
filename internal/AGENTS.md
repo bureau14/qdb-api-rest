@@ -65,9 +65,21 @@ decisions are in `docs/adr/`.
   the sink runs, and it is not retried. The sink borrows each batch
   until yield returns, and the sequence releases it then, so a value
   that outlives the loop body is copied (a `Value` of an Arrow array
-  aliases the batch's buffers). A missing table, a bad range and
-  an unknown column fail before the sink runs. An empty table is one
-  empty batch of its schema, built from `ColumnsInfo`, so the sequence
+  aliases the batch's buffers). A missing table, a bad range, an
+  unknown requested column, a filter value that does not parse and a
+  filter that qdbd refuses fail before the sink runs. A filter is a
+  list of equality pairs (`ColumnEquals`). `whereClause` turns them
+  into the bulk reader's WHERE clause. The read fetches the table's
+  columns before it opens the reader, `whereClause` looks up each
+  pair's column type among them, and
+  `celltext.Parse` parses each value as the CSV and NDJSON formats
+  write a cell. The server refuses a value that does not parse, because
+  an unquoted number or time must be parsed to keep the clause safe. It
+  also refuses an infinity or NaN on a double column, because the clause
+  would carry the bare words `+Inf` and `NaN`, which qdbd may read as
+  column names (owner, 2026-12-07). qdbd judges everything else, and
+  stricter checks belong in QuasarDB (owner, 2026-12-07). An empty
+  table is one empty batch of its schema, built from `ColumnsInfo`, so the sequence
   is never empty. The Arrow type of a column type is the binding's
   `TsColumnType.ArrowType` (a symbol reads as a string). The server
   declares no map of its own. One C API defect surfaces here without a
@@ -172,6 +184,13 @@ decisions are in `docs/adr/`.
   adding a type there.
 - Encoders live in `internal/encoding`. Open `internal/encoding/AGENTS.md`
   before touching an encoder, a wire shape or the text of a cell.
+- The parse of one cell's text and the text formats' timestamp layout
+  live in `internal/celltext`, which imports no package of the
+  repository. It is not part of `internal/encoding`, because the
+  filter in `internal/qdb` needs it (owner, 2026-12-07).
+  `encoding_test.go` holds the helpers of the white-box encoding tests
+  in `package encoding`, and it imports `internal/qdb`. So
+  `internal/qdb` cannot import `internal/encoding`.
 - The embedded DuckDB engine lives in `internal/olap`. Open
   `internal/olap/AGENTS.md` before touching an instance, its attach or
   its query.
@@ -258,7 +277,9 @@ decisions are in `docs/adr/`.
   writes it for both engines, and the table reader writes it with
   engine `bulk reader`, the table and the range. A `query statement` line at debug comes
   before the run with the statement, which the process logger truncates
-  at `observability.log.statement_max_bytes`. `query.Stream` says what each outcome
+  at `observability.log.statement_max_bytes`. A filtered table read
+  writes its filter on a `read filter` line at debug, because the
+  filter's values are data, as a statement is (owner, 2026-12-07). `query.Stream` says what each outcome
   means.
 - Any type that holds a secret implements `slog.LogValuer`, so it can
   never print one.
@@ -391,3 +412,8 @@ decisions are in `docs/adr/`.
     and draws such a bucket at random.
   - sc-19939: a debug assertion in qdbd. It causes no failure in this
     project.
+- sc-20368, a fourth qdbd defect: qdbd parses some double literals in a
+  WHERE clause one ulp off, such as `9.031282388605177e-10`, a power of
+  two. A filter on such a double matches no row. A re-run does not clear
+  it, so `TestReadFilterAnswersMatchingRows` draws no pair on a double
+  column until R&D fixes it (owner, 2026-12-07).

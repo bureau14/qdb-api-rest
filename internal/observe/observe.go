@@ -102,6 +102,9 @@ const (
 	KeyTable          = "table"
 	KeyStart          = "start"
 	KeyEnd            = "end"
+	// KeyWhere is the equality filters of a table read as URL query
+	// text, such as sym=abc&v=10.
+	KeyWhere = "where"
 )
 
 // Plane, Engine, Outcome, Format and Direction are closed vocabularies.

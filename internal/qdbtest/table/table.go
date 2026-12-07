@@ -14,12 +14,14 @@ package table
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -27,6 +29,7 @@ import (
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/celltext"
 	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/qdb"
 )
@@ -308,6 +311,38 @@ func (tbl Table) Range() (start, end time.Time) {
 	last := index.Value(index.Len() - 1).ToTime(arrow.Nanosecond)
 	// Plus one nanosecond, because the binding's range is half-open.
 	return start, last.Add(time.Nanosecond)
+}
+
+// CellText returns the cell of the column in the row as the text formats
+// write it, for use as a filter value, and false for a null cell or a
+// cell that qdbd cannot compare.
+func CellText(tbl Table, column string, row int) (string, bool) {
+	a := tbl.Batch.Column(tbl.Batch.Schema().FieldIndices(column)[0])
+	if a.IsNull(row) {
+		return "", false
+	}
+	// qdbd refuses a literal that holds a NUL or bytes that are not UTF-8,
+	// and the draw puts NULs in strings and any byte in blobs.
+	comparable := func(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
+	switch a := a.(type) {
+	case *array.Int64:
+		return strconv.FormatInt(a.Value(row), 10), true
+	case *array.Float64:
+		// The shortest form that round-trips the float64, as the server
+		// renders a double.
+		return strconv.FormatFloat(a.Value(row), 'g', -1, 64), true
+	case *array.Timestamp:
+		// RFC 3339 in UTC with nine fractional digits, which holds the stored
+		// nanoseconds exactly.
+		return time.Unix(0, int64(a.Value(row))).UTC().Format(celltext.TimestampLayout), true
+	case *array.String:
+		return a.Value(row), comparable(a.Value(row))
+	case *array.Binary:
+		// A filter takes a blob as standard base64, as the text formats
+		// write it, and the server compares the decoded bytes as text.
+		return base64.StdEncoding.EncodeToString(a.Value(row)), comparable(string(a.Value(row)))
+	}
+	panic(fmt.Sprintf("column %s has type %s, which the fixture does not draw", column, a.DataType()))
 }
 
 // batchOf returns the table's batch, retained, or an empty batch of its
