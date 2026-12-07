@@ -88,14 +88,13 @@ func dataFields(cols []qdbapi.TsColumnInfo) ([]arrow.Field, map[string]arrow.Fie
 }
 
 // schemaOf returns the schema the reader gives for a table of these
-// columns read under the options. An unknown requested name is
-// ErrUnknownColumn.
-func schemaOf(cols []qdbapi.TsColumnInfo, o ReadOptions) (*arrow.Schema, error) {
+// fields, as dataFields builds them, read under the options. An unknown
+// requested name is ErrUnknownColumn.
+func schemaOf(fields []arrow.Field, byName map[string]arrow.Field, o ReadOptions) (*arrow.Schema, error) {
 	// The schema follows the reader's layout. Without a column list it is
 	// $table, $timestamp, then the table's columns. With one it is the
 	// requested names in their order, and the two specials appear only
 	// when named, like any column.
-	fields, byName := dataFields(cols)
 	if o.Columns == nil {
 		return arrow.NewSchema(append([]arrow.Field{specialFields["$table"], specialFields["$timestamp"]}, fields...), nil), nil
 	}
@@ -254,14 +253,12 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 		return err
 	}
 	// 2. shape the schema
-	schema, err := schemaOf(cols, o)
+	fields, byName := dataFields(cols)
+	schema, err := schemaOf(fields, byName, o)
 	if err != nil {
 		return err
 	}
 	// 3. render the filter
-	// schemaOf keeps its map of the columns to itself, so this step calls
-	// dataFields again for the map by name.
-	_, byName := dataFields(cols)
 	clause, err := whereClause(byName, o.Where)
 	if err != nil {
 		return err

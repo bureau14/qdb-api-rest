@@ -92,7 +92,8 @@ func (s *Session) schemaOf(name string) (*arrow.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	return schemaOf(cols, ReadOptions{})
+	fields, byName := dataFields(cols)
+	return schemaOf(fields, byName, ReadOptions{})
 }
 
 // ingest decodes the body with the session's schema lookup and pushes the
