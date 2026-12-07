@@ -38,8 +38,9 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   column and keeps the reader's cause in the chain. The error of the
   schema lookup passes through as is. The empty field is null in every
   type, because the text wires cannot carry the empty string. A cell's
-  text is the same on the CSV and NDJSON wires, so one `textAppender`
-  in `encoding.go` parses it for both decoders.
+  text is the same on the CSV and NDJSON wires, so both decoders parse
+  it through `celltext.Appender`, and the encoders write a timestamp in
+  `celltext.TimestampLayout`.
 - The NDJSON decoder reads one object per row through the standard
   library, into a map of raw values, so the library parses and the
   decoder only routes. The first object's keys fix the column list,

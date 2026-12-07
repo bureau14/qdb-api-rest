@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/celltext"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
 )
@@ -183,7 +184,7 @@ func readCSV(t failer, body []byte) []wireColumn {
 // parseTimestamp parses an encoded timestamp and checks its width: RFC
 // 3339 in UTC with exactly nine fractional digits.
 func parseTimestamp(s string) (int64, error) {
-	if len(s) != len(timestampLayout) {
+	if len(s) != len(celltext.TimestampLayout) {
 		return 0, errors.New("not the fixed nine-digit form")
 	}
 	ts, err := time.Parse(time.RFC3339Nano, s)

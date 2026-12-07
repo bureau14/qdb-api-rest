@@ -172,6 +172,13 @@ decisions are in `docs/adr/`.
   adding a type there.
 - Encoders live in `internal/encoding`. Open `internal/encoding/AGENTS.md`
   before touching an encoder, a wire shape or the text of a cell.
+- The parse of one cell's text and the text formats' timestamp layout
+  live in `internal/celltext`, which imports no package of the
+  repository. The decoders of `internal/encoding` and the table
+  reader's filter in `internal/qdb` both parse through it. It is not
+  part of `internal/encoding`, because the encoding tests import
+  `internal/qdb`, so `internal/qdb` cannot import `internal/encoding`
+  (owner, 2026-12-07).
 - The embedded DuckDB engine lives in `internal/olap`. Open
   `internal/olap/AGENTS.md` before touching an instance, its attach or
   its query.
