@@ -30,9 +30,10 @@ type ColumnEquals struct {
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
 // before any fetch. A read with Where answers only the rows that match
-// every pair, and a nil Where answers every row. The read refuses a value that does not parse as its
-// column's type, and qdbd judges everything else about a pair. BatchSize
-// is the most rows one fetch returns, and zero means model.BatchSize.
+// every pair, and a nil Where answers every row. The read refuses a
+// value that does not parse as its column's type, and qdbd judges
+// everything else about a pair. BatchSize is the most rows one fetch
+// returns, and zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
 	Start, End time.Time
@@ -139,12 +140,12 @@ func literal(f arrow.Field, v string) (string, error) {
 	case *array.Float64:
 		// The shortest form round-trips the float64, and qdbd accepts its
 		// exponent forms, such as 1e+300. inf and nan come out as +Inf and
-		// NaN, which qdbd reads as names that match no row.
+		// NaN, which match no row in qdbd, not even a stored infinity.
 		return strconv.FormatFloat(a.Value(0), 'g', -1, 64), nil
 	case *array.Timestamp:
-		// qdbd refuses a timestamp with an offset or between quotes, so the
-		// time goes in bare and in UTC. The binding types every timestamp
-		// column in nanoseconds.
+		// qdbd refuses a timestamp with an offset or between quotes, and it
+		// accepts the text formats' layout bare. The binding types every
+		// timestamp column in nanoseconds, the unit time.Unix takes.
 		return time.Unix(0, int64(a.Value(0))).UTC().Format(celltext.TimestampLayout), nil
 	// The binding reads a symbol column as a string, so a symbol lands here.
 	case *array.String:
@@ -169,10 +170,9 @@ func whereClause(byName map[string]arrow.Field, where []ColumnEquals) (string, e
 	}
 	terms := make([]string, len(where))
 	for i, w := range where {
-		// byName holds the table's own columns. A column outside it, $table
-		// and $timestamp included, has no type to parse by, so its value goes
-		// in as a quoted string, which carries any text safely, and qdbd
-		// judges the pair.
+		// A column outside byName, $table and $timestamp included, has no type
+		// to parse by, so its value goes in as a quoted string, which carries
+		// any text safely, and qdbd judges the pair.
 		lit := quote(w.Value, '\'')
 		if f, ok := byName[w.Column]; ok {
 			var err error
@@ -250,8 +250,8 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 		return err
 	}
 	// 3. render the filter
-	// schemaOf keeps its map of the columns to itself, so the clause builds
-	// its own.
+	// schemaOf keeps its map of the columns to itself, so this step calls
+	// dataFields again for the map by name.
 	_, byName := dataFields(cols)
 	clause, err := whereClause(byName, o.Where)
 	if err != nil {
