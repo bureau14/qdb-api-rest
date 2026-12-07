@@ -126,7 +126,9 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   because the standard library would drop a malformed pair and read no
   filter. A value that does not parse as its column's type is 400. qdbd
   judges the rest: what it refuses is 400, and an unknown column, an
-  empty value, `inf` or `nan` match no row (owner, 2026-12-07).
+  empty string or symbol value, and `inf` or `nan` on a double column
+  match no row (owner, 2026-12-07). An empty value on an int64, double
+  or timestamp column does not parse, so it is 400.
   `Accept` is negotiated as the query's. The read goes through
   `query.Stream`, which writes the query line with engine `bulk reader`,
   the table, the range and the filter. The read runs inside the sink.
