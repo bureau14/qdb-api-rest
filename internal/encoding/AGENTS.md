@@ -38,8 +38,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   column and keeps the reader's cause in the chain. The error of the
   schema lookup passes through as is. The empty field is null in every
   type, because the text wires cannot carry the empty string. A cell's
-  text is the same on the CSV and NDJSON wires, so one `textAppender`
-  in `encoding.go` parses it for both decoders.
+  text is the same on the CSV, NDJSON and JSON wires, so every text
+  decoder parses it through `celltext.Appender`, and the encoders write
+  a timestamp in
+  `celltext.TimestampLayout`.
 - The NDJSON decoder reads one object per row through the standard
   library, into a map of raw values, so the library parses and the
   decoder only routes. The first object's keys fix the column list,
@@ -108,7 +110,8 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   `ErrUnsupportedType`, the number constraints (`signed`, `unsigned`,
   `floating`, `floatBits`) and three texts. The timestamp text is RFC
   3339 in UTC with nine fixed fractional digits
-  (`2026-06-11T00:00:00.000683000Z`). The date text is the ISO 8601
+  (`2026-06-11T00:00:00.000683000Z`), and `celltext.TimestampLayout`
+  holds its layout. The date text is the ISO 8601
   calendar date (`2026-06-11`). The time-of-day text has nine fixed
   fractional digits, and its hour runs to 24 (`24:00:00.000000000`).
   These texts are facts about the wire, not about one format.

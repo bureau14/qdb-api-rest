@@ -16,6 +16,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
+	"github.com/bureau14/qdb-api-rest/internal/celltext"
 	"github.com/bureau14/qdb-api-rest/internal/model"
 )
 
@@ -63,7 +64,7 @@ func csvFloat[T float32 | float64](a floating[T]) func(i int) string {
 // readers expect. An integer of any width is plain text, and a float is
 // the shortest text that round-trips at its own width. A decimal is its
 // exact text, a bool is true or false, a timestamp is in
-// timestampLayout, a date is in dateLayout, and a time of day has nine
+// celltext.TimestampLayout, a date is in dateLayout, and a time of day has nine
 // fractional digits. A string is its own bytes, which the writer quotes
 // where needed, and a blob is standard base64. NaN and the infinities
 // become the empty field, because CSV has no null token and NaN is the
@@ -128,7 +129,7 @@ func csvCell(f arrow.Field, a arrow.Array) (func(i int) string, error) {
 			if a.IsNull(i) {
 				return ""
 			}
-			return time.Unix(0, nanos(i)).UTC().Format(timestampLayout)
+			return time.Unix(0, nanos(i)).UTC().Format(celltext.TimestampLayout)
 		}, nil
 	case *array.String:
 		// The empty string becomes the empty field, like null. encoding/csv
@@ -291,11 +292,11 @@ func newCSVTable(name string, h csvHeader, schemaOf model.SchemaOf, first *csvTa
 	t := &csvTable{name: name, schema: arrow.NewSchema(fields, nil), fields: csvFields}
 	for _, f := range fields {
 		b := array.NewBuilder(memory.DefaultAllocator, f.Type)
-		app, err := textAppender(f, b)
-		if err != nil {
+		app, ok := celltext.Appender(b)
+		if !ok {
 			b.Release()
 			t.release()
-			return nil, err
+			return nil, unsupportedType(f)
 		}
 		t.builders = append(t.builders, b)
 		t.appenders = append(t.appenders, app)

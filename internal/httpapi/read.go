@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,14 +49,42 @@ func parseBatchSize(params url.Values) (int, error) {
 	return n, nil
 }
 
-// readOptions reads the URL parameters of a table read. It reads start
-// and end as times, columns as a comma-separated list and the batch size.
-// An absent columns parameter means every column. A bad time or a bad
-// batch size is an error that names the parameter. The cluster call
-// decides whether start and end form a range.
-func readOptions(params url.Values) (qdb.ReadOptions, error) {
+// parseWhere reads the where.<column> parameters as equality pairs,
+// sorted by column, so the clause and the query line do not depend on
+// the order of a map. A column given more than once is an error that
+// names the parameter.
+func parseWhere(params url.Values) ([]qdb.ColumnEquals, error) {
+	var where []qdb.ColumnEquals
+	for key, values := range params {
+		col, ok := strings.CutPrefix(key, "where.")
+		if !ok {
+			continue
+		}
+		// A repeated column is refused, which keeps the repeated form free to
+		// mean OR.
+		if len(values) > 1 {
+			return nil, fmt.Errorf("%s: given %d times, want once", key, len(values))
+		}
+		where = append(where, qdb.ColumnEquals{Column: col, Value: values[0]})
+	}
+	slices.SortFunc(where, func(a, b qdb.ColumnEquals) int { return strings.Compare(a.Column, b.Column) })
+	return where, nil
+}
+
+// readOptions parses the raw query of a table read. It reads start and
+// end as times, columns as a comma-separated list, the where.<column>
+// pairs and the batch size. An absent columns parameter means every
+// column. A query string that does not parse, a bad time, a repeated
+// filter column or a bad batch size is an error that names its cause.
+// The cluster call judges the range, the columns and the filter.
+func readOptions(rawQuery string) (qdb.ReadOptions, error) {
 	var o qdb.ReadOptions
-	var err error
+	// r.URL.Query() drops a pair it cannot parse, which would read a
+	// malformed filter as no filter and answer every row.
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return o, fmt.Errorf("query string: %w", err)
+	}
 	if o.Start, err = parseTime(params, "start"); err != nil {
 		return o, err
 	}
@@ -65,14 +94,17 @@ func readOptions(params url.Values) (qdb.ReadOptions, error) {
 	if cols := params.Get("columns"); cols != "" {
 		o.Columns = strings.Split(cols, ",")
 	}
+	if o.Where, err = parseWhere(params); err != nil {
+		return o, err
+	}
 	if o.BatchSize, err = parseBatchSize(params); err != nil {
 		return o, err
 	}
 	return o, nil
 }
 
-// readAttrs are the table and, when set, the range of a table read's
-// query line.
+// readAttrs returns the table and, when set, the range, as the attributes
+// of a table read's query line.
 func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 	attrs := []slog.Attr{slog.String(observe.KeyTable, name)}
 	if !o.Start.IsZero() {
@@ -84,6 +116,17 @@ func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 	return attrs
 }
 
+// whereText returns the pairs as URL query text, such as sym=abc&v=10.
+func whereText(where []qdb.ColumnEquals) string {
+	v := url.Values{}
+	for _, p := range where {
+		v.Set(p.Column, p.Value)
+	}
+	// Encode escapes the pairs, so a value that holds & or = reads back
+	// unambiguously.
+	return v.Encode()
+}
+
 // handleReadTable streams the table the path names in the negotiated
 // format, in batches of at most the request's batch size, as the bearer's
 // user.
@@ -93,8 +136,7 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	// The read runs inside the cluster call's sink, which holds a session
 	// for as long as the client reads.
 	//
-	// 1. It reads the parameters, and a bad time or a bad batch size is
-	//    the caller's 400.
+	// 1. It reads the parameters, and any error there is the caller's 400.
 	// 2. It reads the table through query.Stream, which bounds the batches
 	//    at the batch size, and the encoder streams them inside the sink
 	//    through counters of bytes and rows that feed the metrics.
@@ -102,13 +144,20 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//    first byte the stream is cut and the failure is only logged.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
-	//    ADR-0010.
+	//    ADR-0010. writeClusterError classifies neither a filter value that
+	//    does not parse nor a filter that qdbd refuses as an unavailable
+	//    cluster, so both get the 400 that the handler passes.
 
 	// 1. the parameters
-	o, err := readOptions(r.URL.Query())
+	o, err := readOptions(r.URL.RawQuery)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// The filter's values are data, so they go on a debug line, as the query
+	// route's statement does, and stay off the info query line.
+	if len(o.Where) > 0 {
+		observe.Logger(ctx).DebugContext(ctx, "read filter", slog.String(observe.KeyWhere, whereText(o.Where)))
 	}
 	enc := negotiate(r.Header.Get("Accept"))
 	cw := newCountingWriter(ctx, w, enc, start)

@@ -5,12 +5,9 @@ package encoding
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"iter"
-	"strconv"
-	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -50,13 +47,6 @@ func checkChunk(ctx context.Context, row int64) error {
 	return nil
 }
 
-// timestampLayout is how every text format writes a timestamp: RFC 3339
-// in UTC with nine fixed fractional digits. It is lossless to the
-// nanosecond, every reader parses it, and a fixed width writes faster
-// than a trimmed one. The binding's timestamp carries no zone, and
-// QuasarDB stores every timestamp in UTC.
-const timestampLayout = "2006-01-02T15:04:05.000000000Z"
-
 // dateLayout is how every text format writes a date32: the ISO 8601
 // calendar date. A date has no zone and no instant, so it carries no
 // time and no Z.
@@ -70,8 +60,8 @@ func nanosReader(a *array.Timestamp) func(i int) int64 {
 }
 
 // appendTimeOfDay appends nanos since midnight as hh:mm:ss with nine
-// fixed fractional digits, the width of timestampLayout's fraction. The
-// hour runs to 24, because DuckDB answers TIME '24:00:00'.
+// fixed fractional digits, as many as celltext.TimestampLayout writes.
+// The hour runs to 24, because DuckDB answers TIME '24:00:00'.
 func appendTimeOfDay(dst []byte, nanos int64) []byte {
 	// time.Format was rejected, because it wraps 24:00:00 to 00:00:00.
 	h, m, s, ns := nanos/3600e9, nanos/60e9%60, nanos/1e9%60, nanos%1e9
@@ -114,52 +104,4 @@ func floatBits[T float32 | float64]() int {
 		return 32
 	}
 	return 64
-}
-
-// textAppender returns a function that parses the text of one cell and
-// appends the value to the builder. It reverses the text the encoders
-// write: an integer and a float through strconv, a timestamp in RFC
-// 3339, a string as its own bytes, a blob through standard base64. The
-// CSV and NDJSON wires write the same cell text, so both decoders call
-// it. The function returns the strconv, time or base64 error as is, and
-// the caller adds the row and the column.
-func textAppender(f arrow.Field, b array.Builder) (func(string) error, error) {
-	// The Builder interface has no typed Append, so the switch on the
-	// concrete builder runs once per column and each cell costs one typed
-	// call. arrow-go's own CSV reader has the same shape. arrow-go's
-	// AppendValueFromString was rejected, because it refuses the Z our
-	// timestamps carry, accepts a bare integer as a timestamp, and reads
-	// the text "(null)" as null.
-	switch b := b.(type) {
-	case *array.Int64Builder:
-		return func(s string) error {
-			v, err := strconv.ParseInt(s, 10, 64)
-			b.Append(v)
-			return err
-		}, nil
-	case *array.Float64Builder:
-		return func(s string) error {
-			v, err := strconv.ParseFloat(s, 64)
-			b.Append(v)
-			return err
-		}, nil
-	case *array.TimestampBuilder:
-		return func(s string) error {
-			t, err := time.Parse(time.RFC3339Nano, s)
-			b.Append(arrow.Timestamp(t.UnixNano()))
-			return err
-		}, nil
-	case *array.StringBuilder:
-		return func(s string) error {
-			b.Append(s)
-			return nil
-		}, nil
-	case *array.BinaryBuilder:
-		return func(s string) error {
-			v, err := base64.StdEncoding.DecodeString(s)
-			b.Append(v)
-			return err
-		}, nil
-	}
-	return nil, unsupportedType(f)
 }

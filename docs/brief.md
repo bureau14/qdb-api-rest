@@ -629,6 +629,7 @@ GET    /api/v2/tables/{name}       the table in the create body's vocabulary, $t
 DELETE /api/v2/tables/{name}       remove table; M2, see Tables below
 GET    /api/v2/tables/{name}/rows  the table reader: the bulk reader streamed batch by batch;
                                    content-negotiated; optional time range and column selection; M2, the contract is the handler's;
+                                   ?where.<column>=<value> keeps the rows whose column holds the value, and pairs join by AND;
                                    ?batch_size= sets the most rows per batch (ADR-0010)
 PUT    /api/v2/tables/{name}/tags/{tag}    attach the tag to the table; M8
 DELETE /api/v2/tables/{name}/tags/{tag}    detach the tag from the table; M8
@@ -912,6 +913,7 @@ internal/tlsconf/      HTTPS certificates (files or ephemeral self-signed; ADR-0
 internal/auth/         JWE tokens, key derivation, the caller's user
 internal/qdb/          session pools, circuit breaker, query execution, ingestion (wraps qdb-api-go)
 internal/encoding/     format encoders and decoders: json, ndjson, csv, arrow
+internal/celltext/     the parse of one cell's text and the timestamp layout of the text formats
 internal/model/        the neutral table representation the layers share, Arrow record batches by indirection
 internal/httpapi/      /api/v2 handlers, status probes, middleware, the router
 internal/httpapi/v1/   v1 wrappers over the v2 endpoints; the only package that knows the v1 wire shape (ADR-0007)

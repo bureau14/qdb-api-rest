@@ -110,13 +110,40 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   answers those fields in that order, with `$table` and `$timestamp`
   only when named. Without `?columns` it answers every column, the two
   first. `?start=&end=` are RFC 3339, both or neither, and the range is
-  `[start, end)`, with the pair judged by the binding. `Accept` is
-  negotiated as the query's. The read goes through `query.Stream`,
-  which writes the query line with engine `bulk reader`, the table and
-  the range. The read runs inside the sink. The status
-  is decided before the sink runs: 404 on `qdb.IsTableNotFound`, and 400
-  for a bad range, an unknown column and anything else the cluster
-  answered, through `writeClusterError`. The sink sets `Content-Type`
+  `[start, end)`, with the pair judged by the binding.
+  `?where.<column>=<value>` keeps the rows whose column holds the value,
+  and several pairs join by AND. The column does not have to be among
+  the columns read. `$timestamp` takes a filter like a timestamp column,
+  and a filter on `$table` is 400, because a read covers one table
+  (owner, 2026-12-07). The value is written as the text formats write a
+  cell. An int64 column takes a whole number, and a double column takes
+  a number. A timestamp column takes RFC 3339, and a blob column takes
+  standard base64. A string or symbol column takes the text itself. A
+  filter is literal equality only, and it stays on the GET route
+  (owner, 2026-12-07). The filter has no ranges, no OR, no NULL tests
+  and no POST route with a structured filter. The `where.` prefix keeps
+  a column name from colliding with `start`, `end`, `columns`,
+  `batch_size` and any later parameter (owner, 2026-12-07). A repeated
+  column is 400, and the form stays free for OR (owner, 2026-12-07). A
+  query string that does not parse is 400, because the standard library
+  would drop a malformed pair and read no filter. qdbd judges every
+  value that parses as its column's type (owner, 2026-12-07). The one
+  exception is `inf`, `-inf` and `nan` on a double column, which are
+  400, because the clause would carry them as the bare words `+Inf` and
+  `NaN`, which qdbd may read as column names (owner, 2026-12-07). An
+  unknown column and an empty string or symbol value match no row. An
+  empty value on an int64, double or timestamp column does not parse. A filter on some doubles, such as
+  `9.031282388605177e-10`, matches no row, because qdbd parses their
+  literal one ulp off (sc-20368).
+  `Accept` is negotiated as the query's. The read goes through
+  `query.Stream`, which writes the query line with engine `bulk reader`,
+  the table and the range. The handler writes the filter on a debug
+  line before the read. The read runs inside the sink.
+  The status is decided before the sink runs: 404 on
+  `qdb.IsTableNotFound`, and `writeClusterError` answers the other
+  cluster errors by the table in ADR-0010. Under that table a bad
+  range, an unknown column, a filter value that does not parse and a
+  filter that qdbd refuses are 400. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
   held until the client has read. The sink's error is kept apart from
   the call's. With zero bytes out it is 500. After the first byte the

@@ -19,6 +19,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
+	"github.com/bureau14/qdb-api-rest/internal/celltext"
 	"github.com/bureau14/qdb-api-rest/internal/model"
 )
 
@@ -62,10 +63,10 @@ func appendFloat(dst []byte, f float64, bits int) []byte {
 }
 
 // appendTimestamp appends nanos since the epoch as a JSON string in
-// timestampLayout.
+// celltext.TimestampLayout.
 func appendTimestamp(dst []byte, nanos int64) []byte {
 	dst = append(dst, '"')
-	dst = time.Unix(0, nanos).UTC().AppendFormat(dst, timestampLayout)
+	dst = time.Unix(0, nanos).UTC().AppendFormat(dst, celltext.TimestampLayout)
 	return append(dst, '"')
 }
 
@@ -470,11 +471,11 @@ func newJSONTable(name string, names map[string]bool, schemaOf model.SchemaOf, f
 	t := &jsonTable{name: name, schema: arrow.NewSchema(fields, nil)}
 	for _, f := range fields {
 		b := array.NewBuilder(memory.DefaultAllocator, f.Type)
-		app, err := textAppender(f, b)
-		if err != nil {
+		app, ok := celltext.Appender(b)
+		if !ok {
 			b.Release()
 			t.release()
-			return nil, err
+			return nil, unsupportedType(f)
 		}
 		t.builders = append(t.builders, b)
 		t.appenders = append(t.appenders, app)
