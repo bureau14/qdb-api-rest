@@ -60,8 +60,8 @@ func parseWhere(params url.Values) ([]qdb.ColumnEquals, error) {
 		if !ok {
 			continue
 		}
-		// A repeated column is refused, so that the form stays free to mean
-		// OR, which reading it as AND would rule out.
+		// A repeated column is 400, so that a later change can give the
+		// repeated form the meaning OR.
 		if len(values) > 1 {
 			return nil, fmt.Errorf("%s: given %d times, want once", key, len(values))
 		}
@@ -144,8 +144,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	//    first byte the stream is cut and the failure is only logged.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
-	//    ADR-0010, which makes a filter value that does not parse, and a
-	//    filter that qdbd refuses, the caller's 400.
+	//    ADR-0010. Under that table a filter value that does not parse and
+	//    a filter that qdbd refuses are the caller's 400.
 
 	// 1. the parameters
 	o, err := readOptions(r.URL.RawQuery)
