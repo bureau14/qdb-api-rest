@@ -80,6 +80,8 @@ func TestReadTableRange(t *testing.T) {
 // ReadOptions.Where sorted by column, with their values unescaped.
 func TestReadOptionsWhereAnswersSortedPairs(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
+		// The pattern takes `$`, so a drawn column can look like $table,
+		// which parseWhere passes on like any other name.
 		cols := rapid.SliceOfNDistinct(rapid.StringMatching(`[a-z0-9_$]{1,8}`), 1, 6, rapid.ID).Draw(rt, "columns")
 		want := make([]qdb.ColumnEquals, len(cols))
 		for i, c := range cols {
