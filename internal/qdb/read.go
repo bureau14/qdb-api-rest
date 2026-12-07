@@ -19,8 +19,8 @@ import (
 )
 
 // ColumnEquals is one equality filter of a table read. It keeps the rows
-// whose Column holds Value. Value is text as the text formats write a
-// cell, such as 10 for an int64 column.
+// whose Column holds Value. Value is text as the CSV and NDJSON formats
+// write a cell, such as 10 for an int64 column.
 type ColumnEquals struct {
 	Column, Value string
 }
@@ -29,8 +29,8 @@ type ColumnEquals struct {
 // $table and $timestamp first. A named list reads those columns in that
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
-// before any fetch. Where keeps the rows that match every pair, and nil
-// keeps every row. The read refuses a value that does not parse as its
+// before any fetch. A read with Where answers only the rows that match
+// every pair, and a nil Where answers every row. The read refuses a value that does not parse as its
 // column's type, and qdbd judges everything else about a pair. BatchSize
 // is the most rows one fetch returns, and zero means model.BatchSize.
 type ReadOptions struct {
@@ -138,17 +138,21 @@ func literal(f arrow.Field, v string) (string, error) {
 		return strconv.FormatInt(a.Value(0), 10), nil
 	case *array.Float64:
 		// The shortest form round-trips the float64, and qdbd accepts its
-		// exponent forms, such as 1e+300.
+		// exponent forms, such as 1e+300. inf and nan come out as +Inf and
+		// NaN, which qdbd reads as names that match no row.
 		return strconv.FormatFloat(a.Value(0), 'g', -1, 64), nil
 	case *array.Timestamp:
 		// qdbd refuses a timestamp with an offset or between quotes, so the
-		// time goes in bare and in UTC.
+		// time goes in bare and in UTC. The binding types every timestamp
+		// column in nanoseconds.
 		return time.Unix(0, int64(a.Value(0))).UTC().Format(celltext.TimestampLayout), nil
+	// The binding reads a symbol column as a string, so a symbol lands here.
 	case *array.String:
 		return quote(a.Value(0), '\''), nil
 	case *array.Binary:
 		// qdbd compares a blob with a quoted literal, so the decoded bytes go
-		// in as one.
+		// in as one. qdbd refuses such a literal when the bytes hold a NUL or
+		// are not UTF-8.
 		return quote(string(a.Value(0)), '\''), nil
 	}
 	// No type reaches this line, because celltext.Parse builds only the
@@ -165,9 +169,10 @@ func whereClause(byName map[string]arrow.Field, where []ColumnEquals) (string, e
 	}
 	terms := make([]string, len(where))
 	for i, w := range where {
-		// A column the table lacks has no type to parse by, so its value goes
+		// byName holds the table's own columns. A column outside it, $table
+		// and $timestamp included, has no type to parse by, so its value goes
 		// in as a quoted string, which carries any text safely, and qdbd
-		// judges the name.
+		// judges the pair.
 		lit := quote(w.Value, '\'')
 		if f, ok := byName[w.Column]; ok {
 			var err error
@@ -245,6 +250,8 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 		return err
 	}
 	// 3. render the filter
+	// schemaOf keeps its map of the columns to itself, so the clause builds
+	// its own.
 	_, byName := dataFields(cols)
 	clause, err := whereClause(byName, o.Where)
 	if err != nil {
