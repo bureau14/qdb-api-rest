@@ -6,11 +6,16 @@
 package qdb_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 	"pgregory.net/rapid"
 
@@ -26,7 +31,7 @@ func init() { qdbapi.SetLogger(&qdbapi.NilLogger{}) }
 // fails when a batch exceeds o.BatchSize, which the caller sets. Each
 // batch is only lent by the sequence and is released when yield
 // returns, so it is retained here.
-func read(t *rapid.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
+func read(t table.T, c *qdb.Cluster, u qdb.User, name string, o qdb.ReadOptions) arrow.RecordBatch {
 	t.Helper()
 	var batches []arrow.RecordBatch
 	err := c.Read(context.Background(), u, name, o, func(seq model.Batches) error {
@@ -97,4 +102,183 @@ func TestReadAnswersRowsWritten(t *testing.T) {
 			table.Check(rt, tbl, subset)
 		})
 	})
+}
+
+// timestamps returns the nanoseconds of a $timestamp column, in order.
+func timestamps(a arrow.Array) []int64 {
+	ts := a.(*array.Timestamp)
+	out := make([]int64, ts.Len())
+	for i := range out {
+		out[i] = int64(ts.Value(i))
+	}
+	return out
+}
+
+// sameCell reports whether cells i and j of the column hold the same value,
+// and false when either is null.
+func sameCell(a arrow.Array, i, j int) bool {
+	if a.IsNull(i) || a.IsNull(j) {
+		return false
+	}
+	switch a := a.(type) {
+	case *array.Int64:
+		return a.Value(i) == a.Value(j)
+	case *array.Float64:
+		// Doubles compare as numbers, so -0 and 0 are the same value, as
+		// they are to qdbd.
+		return a.Value(i) == a.Value(j)
+	case *array.Timestamp:
+		return a.Value(i) == a.Value(j)
+	case *array.String:
+		return a.Value(i) == a.Value(j)
+	case *array.Binary:
+		return bytes.Equal(a.Value(i), a.Value(j))
+	}
+	panic(fmt.Sprintf("column type %s", a.DataType()))
+}
+
+// matching returns the index values of the table's rows whose cells equal
+// the cells of the given row in every filtered column.
+func matching(tbl table.Table, row int, where []qdb.ColumnEquals) []int64 {
+	index := timestamps(tbl.Batch.Column(0))
+	var out []int64
+	for r := range index {
+		same := true
+		for _, p := range where {
+			col := tbl.Batch.Column(tbl.Batch.Schema().FieldIndices(p.Column)[0])
+			same = same && sameCell(col, r, row)
+		}
+		if same {
+			out = append(out, index[r])
+		}
+	}
+	return out
+}
+
+// TestReadFilterAnswersMatchingRows: a read under equality pairs drawn from
+// one row of a generated table answers the rows whose cells equal that
+// row's cells, and no other row.
+func TestReadFilterAnswersMatchingRows(t *testing.T) {
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		rapid.Check(t, func(rt *rapid.T) {
+			// The test takes the cells of one row as filter values and checks
+			// the read against the rows that hold the same values.
+			//
+			// 1. It draws a table of 1 to 40 rows and one of its rows, then a
+			//    non-empty subset of the cells of that row that a filter can
+			//    name. A row without such a cell has no pair to draw, so the
+			//    case is skipped.
+			// 2. It creates the table and reads $timestamp alone under the
+			//    table's range, the pairs and a drawn batch size. Reading only
+			//    $timestamp also shows that a filter column need not be read.
+			// 3. It compares the timestamps read with those of the rows whose
+			//    cells equal the drawn row's cells by value.
+
+			// 1. draw the table and the pairs
+			tbl := table.GenerateRows(rt, table.GenerateSchema(rt), rapid.IntRange(1, 40).Draw(rt, "rows"))
+			row := rapid.IntRange(0, tbl.Rows()-1).Draw(rt, "row")
+			var cells []qdb.ColumnEquals
+			for _, c := range tbl.Columns {
+				if v, ok := table.CellText(tbl, c.Name, row); ok {
+					cells = append(cells, qdb.ColumnEquals{Column: c.Name, Value: v})
+				}
+			}
+			if len(cells) == 0 {
+				rt.Skip("the row has no cell a filter can name")
+			}
+			where := rapid.Permutation(cells).Draw(rt, "order")[:rapid.IntRange(1, len(cells)).Draw(rt, "pairs")]
+
+			// 2. read under the filter
+			table.CreateAs(rt, f.Cluster, f.User, tbl)
+			start, end := tbl.Range()
+			o := qdb.ReadOptions{
+				Columns:   []string{"$timestamp"},
+				Start:     start,
+				End:       end,
+				Where:     where,
+				BatchSize: rapid.IntRange(1, 16).Draw(rt, "batch size"),
+			}
+			got := read(rt, f.Cluster, f.User, tbl.Name, o)
+			defer got.Release()
+
+			// 3. compare the timestamps
+			if want := matching(tbl, row, where); !slices.Equal(timestamps(got.Column(0)), want) {
+				rt.Fatalf("rows at %v read under %v, want %v", timestamps(got.Column(0)), where, want)
+			}
+		})
+	})
+}
+
+// TestReadFilterRendersLiterals: a string value with a single quote, a
+// backslash, a double quote or SQL text matches its own row alone, and a
+// timestamp written with an offset matches its row.
+func TestReadFilterRendersLiterals(t *testing.T) {
+	// Each row's string and timestamp differ from every other row's, so a
+	// filter on either answers one row.
+	strs := []string{`it's`, `back\slash`, `dq"x`, `x' OR 'a'='a`, `plain`}
+	times := make([]time.Time, len(strs))
+	for i := range times {
+		times[i] = time.Date(2021, 1, 1+i, 0, 0, 0, 500_000_000, time.UTC)
+	}
+	// The offset form of the last row's time, which the read must render
+	// in UTC, because qdbd refuses an offset.
+	offset := times[4].In(time.FixedZone("", 2*3600)).Format(time.RFC3339Nano)
+	cases := []struct {
+		name string
+		pair qdb.ColumnEquals
+		row  int
+	}{
+		{"single quote", qdb.ColumnEquals{Column: "s", Value: strs[0]}, 0},
+		{"backslash", qdb.ColumnEquals{Column: "s", Value: strs[1]}, 1},
+		{"double quote", qdb.ColumnEquals{Column: "s", Value: strs[2]}, 2},
+		// Unescaped, this value would close the literal and select every row.
+		{"quote injection", qdb.ColumnEquals{Column: "s", Value: strs[3]}, 3},
+		{"timestamp with offset", qdb.ColumnEquals{Column: "t", Value: offset}, 4},
+	}
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		tbl := literalTable(t, strs, times)
+		table.CreateAs(t, f.Cluster, f.User, tbl)
+		start, end := tbl.Range()
+		index := timestamps(tbl.Batch.Column(0))
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				o := qdb.ReadOptions{Columns: []string{"$timestamp"}, Start: start, End: end, Where: []qdb.ColumnEquals{c.pair}, BatchSize: model.BatchSize}
+				got := read(t, f.Cluster, f.User, tbl.Name, o)
+				defer got.Release()
+				if ts := timestamps(got.Column(0)); !slices.Equal(ts, index[c.row:c.row+1]) {
+					t.Fatalf("rows at %v read, want the row at %d", ts, index[c.row])
+				}
+			})
+		}
+	})
+}
+
+// literalTable builds a table with a string column s and a timestamp
+// column t, one row per pair of values, a second apart. The batch is
+// released on the test's cleanup.
+func literalTable(t *testing.T, strs []string, times []time.Time) table.Table {
+	t.Helper()
+	tbl := table.Table{
+		Name:    "qdbtest_filter_literals",
+		Columns: []table.Column{{Name: "s", Type: qdbapi.TsColumnString}, {Name: "t", Type: qdbapi.TsColumnTimestamp}},
+	}
+	tsType := qdbapi.TsColumnTimestamp.ArrowType().(*arrow.TimestampType)
+	index := array.NewTimestampBuilder(memory.DefaultAllocator, tsType)
+	defer index.Release()
+	s := array.NewStringBuilder(memory.DefaultAllocator)
+	defer s.Release()
+	ts := array.NewTimestampBuilder(memory.DefaultAllocator, tsType)
+	defer ts.Release()
+	for i := range strs {
+		index.Append(arrow.Timestamp(time.Date(2020, 1, 1, 0, 0, i, 0, time.UTC).UnixNano()))
+		s.Append(strs[i])
+		ts.Append(arrow.Timestamp(times[i].UnixNano()))
+	}
+	cols := []arrow.Array{index.NewArray(), s.NewArray(), ts.NewArray()}
+	tbl.Batch = array.NewRecordBatch(table.Schema(tbl), cols, int64(len(strs)))
+	for _, c := range cols {
+		c.Release()
+	}
+	t.Cleanup(tbl.Batch.Release)
+	return tbl
 }
