@@ -53,10 +53,10 @@ func (o ReadOptions) readerOptions(name, clause string) qdbapi.ReaderOptions {
 		WithBatchSize(cmp.Or(o.BatchSize, model.BatchSize))
 }
 
-// ErrUnknownColumn is the read error for a column the table does not
-// have. The reader itself refuses such a read only once it has rows to
-// fetch. The schema of an empty table is built from the table's
-// metadata, which catches the unknown column first.
+// ErrUnknownColumn is the read error for a requested column the table
+// does not have. The read checks the requested columns against the
+// table's metadata before it opens the reader, because the reader itself
+// refuses such a read only once it has rows to fetch.
 var ErrUnknownColumn = errors.New("qdb: unknown column")
 
 // ErrInvalidFilter is the read error for a filter value that does not
