@@ -19,9 +19,7 @@ import (
 // in UTC with nine fixed fractional digits. It is lossless to the
 // nanosecond, every reader parses it, and a fixed width writes faster
 // than a trimmed one. The binding's timestamp carries no zone, and
-// QuasarDB stores every timestamp in UTC. The table reader writes the
-// timestamp of a filter in this layout too, because qdbd accepts it
-// without quotes.
+// QuasarDB stores every timestamp in UTC.
 const TimestampLayout = "2006-01-02T15:04:05.000000000Z"
 
 // Appender returns a function that parses the text of one cell and
@@ -29,17 +27,18 @@ const TimestampLayout = "2006-01-02T15:04:05.000000000Z"
 // has no text form. It reverses the text the encoders write: an integer
 // and a float through strconv, a timestamp in RFC 3339, a string as its
 // own bytes, a blob through standard base64. The function returns the
-// strconv, time or base64 error as is, and the caller adds where the
-// text came from, such as the row and the column. A text that fails to
-// parse still appends a value, so the caller discards the builder on any
+// strconv, time or base64 error as is, or an error for a timestamp
+// outside the int64 nanosecond range, and the caller adds where the text
+// came from, such as the row and the column. A text that fails to parse
+// still appends a value, so the caller discards the builder on any
 // error, as a decoder that returns no batches does.
 func Appender(b array.Builder) (func(string) error, bool) {
-	// The Builder interface has no typed Append, so the switch on the
-	// concrete builder runs once per column and each cell costs one typed
-	// call. arrow-go's own CSV reader has the same shape. arrow-go's
-	// AppendValueFromString was rejected, because it refuses the Z our
-	// timestamps carry, accepts a bare integer as a timestamp, and reads
-	// the text "(null)" as null.
+	// The Builder interface has no typed Append, so a decoder runs the
+	// switch once per column and each cell costs one typed call.
+	//
+	// arrow-go's AppendValueFromString was rejected, because it refuses the
+	// Z our timestamps carry, accepts a bare integer as a timestamp, and
+	// reads the text "(null)" as null.
 	switch b := b.(type) {
 	case *array.Int64Builder:
 		return func(s string) error {
@@ -84,7 +83,7 @@ func Appender(b array.Builder) (func(string) error, bool) {
 
 // Parse parses the text of one cell of the field and returns a one-cell
 // array of the field's type, which the caller releases. A text the type
-// cannot hold returns the strconv, time or base64 error, and a type with
+// cannot hold returns the error of Appender's function, and a type with
 // no text form returns an error that names the field.
 func Parse(f arrow.Field, s string) (arrow.Array, error) {
 	b := array.NewBuilder(memory.DefaultAllocator, f.Type)
