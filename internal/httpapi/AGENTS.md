@@ -128,7 +128,9 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   value that parses as its column's type (owner, 2026-12-07). An unknown
   column, an empty string or symbol value, and `inf` or `nan` on a
   double column match no row. An empty value on an int64, double or
-  timestamp column does not parse.
+  timestamp column does not parse. A filter on some doubles, such as
+  `9.031282388605177e-10`, matches no row, because qdbd parses their
+  literal one ulp off (sc-20368).
   `Accept` is negotiated as the query's. The read goes through
   `query.Stream`, which writes the query line with engine `bulk reader`,
   the table, the range and the filter. The read runs inside the sink.

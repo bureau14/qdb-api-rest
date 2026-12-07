@@ -408,3 +408,8 @@ decisions are in `docs/adr/`.
     and draws such a bucket at random.
   - sc-19939: a debug assertion in qdbd. It causes no failure in this
     project.
+- sc-20368, a fourth qdbd defect: qdbd parses some double literals in a
+  WHERE clause one ulp off, such as `9.031282388605177e-10`, a power of
+  two. A filter on such a double matches no row. A re-run does not clear
+  it, so `TestReadFilterAnswersMatchingRows` draws no pair on a double
+  column until R&D fixes it (owner, 2026-12-07).
