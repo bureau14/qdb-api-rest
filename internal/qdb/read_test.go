@@ -117,6 +117,8 @@ func timestamps(a arrow.Array) []int64 {
 // sameCell reports whether cells i and j of the column hold the same value,
 // and false when either is null.
 func sameCell(a arrow.Array, i, j int) bool {
+	// qdbd's equality matches no null cell, so a null in another row never
+	// matches the drawn row, whose filtered cells are never null.
 	if a.IsNull(i) || a.IsNull(j) {
 		return false
 	}
@@ -168,9 +170,10 @@ func TestReadFilterAnswersMatchingRows(t *testing.T) {
 			//    non-empty subset of the cells of that row that a filter can
 			//    name. A row without such a cell has no pair to draw, so the
 			//    case is skipped.
-			// 2. It creates the table and reads $timestamp alone under the
-			//    table's range, the pairs and a drawn batch size. Reading only
-			//    $timestamp also shows that a filter column need not be read.
+			// 2. It creates the table and reads it under the pairs. Reading
+			//    only $timestamp also shows that a filter column need not be
+			//    read. A batch size below the row count makes the filtered
+			//    read span several fetches.
 			// 3. It compares the timestamps read with those of the rows whose
 			//    cells equal the drawn row's cells by value.
 
@@ -210,8 +213,9 @@ func TestReadFilterAnswersMatchingRows(t *testing.T) {
 }
 
 // strCol is the name of the string column of the literal table. qdbd reads
-// a name with a space or a double quote only between escaped double
-// quotes, so a filter on it shows that the read quotes the name.
+// a name with a space or a double quote only between double quotes, with a
+// backslash before each double quote inside the name. A filter on this
+// column shows that the read quotes and escapes the name.
 const strCol = `s "q"`
 
 // TestReadFilterRendersLiterals: a string value with a single quote, a
@@ -223,11 +227,13 @@ func TestReadFilterRendersLiterals(t *testing.T) {
 	strs := []string{`it's`, `back\slash`, `trail\`, `dq"x`, `x' OR 'a'='a`, `plain`}
 	times := make([]time.Time, len(strs))
 	for i := range times {
+		// A fraction of a second shows that the rendered literal keeps the
+		// time below the second.
 		times[i] = time.Date(2021, 1, 1+i, 0, 0, 0, 500_000_000, time.UTC)
 	}
 	last := len(strs) - 1
-	// The last row's time written with an offset, which qdbd refuses, so the
-	// read must convert it to UTC.
+	// The last row's time, written in UTC+2. qdbd refuses an offset, so the
+	// read must render the time in UTC.
 	offset := times[last].In(time.FixedZone("", 2*3600)).Format(time.RFC3339Nano)
 	cases := []struct {
 		name string
@@ -250,6 +256,8 @@ func TestReadFilterRendersLiterals(t *testing.T) {
 		index := timestamps(tbl.Batch.Column(0))
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
+				// The read helper checks each batch against the batch size, and
+				// the one row a case answers fits the default.
 				o := qdb.ReadOptions{Columns: []string{"$timestamp"}, Start: start, End: end, Where: []qdb.ColumnEquals{c.pair}, BatchSize: model.BatchSize}
 				got := read(t, f.Cluster, f.User, tbl.Name, o)
 				defer got.Release()
