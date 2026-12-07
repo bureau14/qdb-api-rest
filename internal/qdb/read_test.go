@@ -127,7 +127,7 @@ func sameCell(a arrow.Array, i, j int) bool {
 		return a.Value(i) == a.Value(j)
 	case *array.Float64:
 		// Doubles compare as numbers, so -0 and 0 are the same value, as
-		// they are to qdbd.
+		// they are to qdbd. The table fixture draws no NaN and no infinity.
 		return a.Value(i) == a.Value(j)
 	case *array.Timestamp:
 		return a.Value(i) == a.Value(j)
