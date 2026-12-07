@@ -126,8 +126,9 @@ func sameCell(a arrow.Array, i, j int) bool {
 	case *array.Int64:
 		return a.Value(i) == a.Value(j)
 	case *array.Float64:
-		// Doubles compare as numbers, so -0 and 0 are the same value, as
-		// they are to qdbd. The table fixture draws no NaN and no infinity.
+		// Doubles compare as numbers, so -0 and 0 are the same value, and a
+		// filter on either matches both in qdbd. The table fixture draws no
+		// NaN and no infinity.
 		return a.Value(i) == a.Value(j)
 	case *array.Timestamp:
 		return a.Value(i) == a.Value(j)
@@ -136,6 +137,7 @@ func sameCell(a arrow.Array, i, j int) bool {
 	case *array.Binary:
 		return bytes.Equal(a.Value(i), a.Value(j))
 	}
+	// The table fixture draws only the five types above.
 	panic(fmt.Sprintf("column type %s", a.DataType()))
 }
 
@@ -157,16 +159,16 @@ func matching(tbl table.Table, row int, where []qdb.ColumnEquals) []int64 {
 	return out
 }
 
-// TestReadFilterAnswersMatchingRows: a read under equality pairs drawn from
-// one row of a generated table answers the rows whose cells equal that
-// row's cells, and no other row.
+// TestReadFilterAnswersMatchingRows checks that a read under equality pairs
+// drawn from one row of a generated table answers the rows whose cells
+// equal that row's cells, and no other row.
 func TestReadFilterAnswersMatchingRows(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		rapid.Check(t, func(rt *rapid.T) {
 			// The test takes the cells of one row as filter values and checks
 			// the read against the rows that hold the same values.
 			//
-			// 1. It draws a table of 1 to 40 rows and one of its rows, then a
+			// 1. It draws a table with rows and one of its rows, then a
 			//    non-empty subset of the cells of that row that a filter can
 			//    name. A row without such a cell has no pair to draw, so the
 			//    case is skipped.
@@ -218,9 +220,9 @@ func TestReadFilterAnswersMatchingRows(t *testing.T) {
 // column shows that the read quotes and escapes the name.
 const strCol = `s "q"`
 
-// TestReadFilterRendersLiterals: a string value with a single quote, a
-// backslash, a double quote or SQL text matches its own row alone, and a
-// timestamp written with an offset matches its row.
+// TestReadFilterRendersLiterals checks that a string value with a single
+// quote, a backslash, a double quote or SQL text matches its own row
+// alone, and that a timestamp written with an offset matches its row.
 func TestReadFilterRendersLiterals(t *testing.T) {
 	// Each row's string and timestamp differ from every other row's, so a
 	// filter on either answers one row.
@@ -232,8 +234,8 @@ func TestReadFilterRendersLiterals(t *testing.T) {
 		times[i] = time.Date(2021, 1, 1+i, 0, 0, 0, 500_000_000, time.UTC)
 	}
 	last := len(strs) - 1
-	// The last row's time, written in UTC+2. qdbd refuses an offset, so the
-	// read must render the time in UTC.
+	// The last row's time is written here in UTC+2. qdbd refuses an offset,
+	// so the read must render the time in UTC.
 	offset := times[last].In(time.FixedZone("", 2*3600)).Format(time.RFC3339Nano)
 	cases := []struct {
 		name string
