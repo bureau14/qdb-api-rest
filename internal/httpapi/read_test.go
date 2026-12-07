@@ -1,4 +1,5 @@
-// This file holds the table reader's test helpers and its range test.
+// This file holds the table reader's test helpers, its range test and
+// the test of its where parameters.
 // Its good path in every format is the round trip (roundtrip_test.go),
 // and its error rows live in errors_test.go.
 package httpapi
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,5 +72,33 @@ func TestReadTableRange(t *testing.T) {
 				rt.Fatalf("range before the rows: status %d: %q, want the header alone", before.Code, before.Body.String())
 			}
 		})
+	})
+}
+
+// TestReadOptionsWhereAnswersSortedPairs: drawn where pairs in a raw
+// query, in a drawn order and beside the other parameters, come back as
+// ReadOptions.Where sorted by column, with their values unescaped.
+func TestReadOptionsWhereAnswersSortedPairs(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		cols := rapid.SliceOfNDistinct(rapid.StringMatching(`[a-z0-9_$]{1,8}`), 1, 6, rapid.ID).Draw(rt, "columns")
+		want := make([]qdb.ColumnEquals, len(cols))
+		for i, c := range cols {
+			// A value may hold & and =, so a pairing that split on either
+			// would pair a column with the wrong value.
+			want[i] = qdb.ColumnEquals{Column: c, Value: rapid.String().Draw(rt, "value")}
+		}
+		params := []string{"batch_size=4096", "columns=c0"}
+		for _, p := range want {
+			params = append(params, "where."+url.QueryEscape(p.Column)+"="+url.QueryEscape(p.Value))
+		}
+		params = rapid.Permutation(params).Draw(rt, "order")
+		o, err := readOptions(strings.Join(params, "&"))
+		if err != nil {
+			rt.Fatalf("readOptions: %v", err)
+		}
+		slices.SortFunc(want, func(a, b qdb.ColumnEquals) int { return strings.Compare(a.Column, b.Column) })
+		if !slices.Equal(o.Where, want) {
+			rt.Fatalf("where %v, want %v", o.Where, want)
+		}
 	})
 }
