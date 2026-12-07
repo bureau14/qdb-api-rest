@@ -133,9 +133,10 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   `query.Stream`, which writes the query line with engine `bulk reader`,
   the table, the range and the filter. The read runs inside the sink.
   The status is decided before the sink runs: 404 on
-  `qdb.IsTableNotFound`, and 400 for a bad range, an unknown column, a
-  filter value that does not parse and anything else the cluster
-  answered, through `writeClusterError`. The sink sets `Content-Type`
+  `qdb.IsTableNotFound`, and `writeClusterError` answers the other
+  cluster errors by the table in ADR-0010. Under that table a bad
+  range, an unknown column, a filter value that does not parse and a
+  filter that qdbd refuses are 400. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
   held until the client has read. The sink's error is kept apart from
   the call's. With zero bytes out it is 500. After the first byte the
