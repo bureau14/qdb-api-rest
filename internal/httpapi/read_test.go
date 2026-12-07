@@ -75,9 +75,9 @@ func TestReadTableRange(t *testing.T) {
 	})
 }
 
-// TestReadOptionsWhereAnswersSortedPairs: drawn where pairs in a raw
-// query, in a drawn order and beside the other parameters, come back as
-// ReadOptions.Where sorted by column, with their values unescaped.
+// TestReadOptionsWhereAnswersSortedPairs checks that drawn where pairs in
+// a raw query, in a drawn order and beside the other parameters, come back
+// as ReadOptions.Where sorted by column, with their values unescaped.
 func TestReadOptionsWhereAnswersSortedPairs(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		// The pattern takes `$`, so a drawn column can look like $table,
