@@ -209,31 +209,39 @@ func TestReadFilterAnswersMatchingRows(t *testing.T) {
 	})
 }
 
+// strCol is the name of the string column of the literal table. qdbd reads
+// a name with a space or a double quote only between escaped double
+// quotes, so a filter on it shows that the read quotes the name.
+const strCol = `s "q"`
+
 // TestReadFilterRendersLiterals: a string value with a single quote, a
 // backslash, a double quote or SQL text matches its own row alone, and a
 // timestamp written with an offset matches its row.
 func TestReadFilterRendersLiterals(t *testing.T) {
 	// Each row's string and timestamp differ from every other row's, so a
 	// filter on either answers one row.
-	strs := []string{`it's`, `back\slash`, `dq"x`, `x' OR 'a'='a`, `plain`}
+	strs := []string{`it's`, `back\slash`, `trail\`, `dq"x`, `x' OR 'a'='a`, `plain`}
 	times := make([]time.Time, len(strs))
 	for i := range times {
 		times[i] = time.Date(2021, 1, 1+i, 0, 0, 0, 500_000_000, time.UTC)
 	}
-	// The offset form of the last row's time, which the read must render
-	// in UTC, because qdbd refuses an offset.
-	offset := times[4].In(time.FixedZone("", 2*3600)).Format(time.RFC3339Nano)
+	last := len(strs) - 1
+	// The last row's time written with an offset, which qdbd refuses, so the
+	// read must convert it to UTC.
+	offset := times[last].In(time.FixedZone("", 2*3600)).Format(time.RFC3339Nano)
 	cases := []struct {
 		name string
 		pair qdb.ColumnEquals
 		row  int
 	}{
-		{"single quote", qdb.ColumnEquals{Column: "s", Value: strs[0]}, 0},
-		{"backslash", qdb.ColumnEquals{Column: "s", Value: strs[1]}, 1},
-		{"double quote", qdb.ColumnEquals{Column: "s", Value: strs[2]}, 2},
+		{"single quote", qdb.ColumnEquals{Column: strCol, Value: strs[0]}, 0},
+		{"backslash", qdb.ColumnEquals{Column: strCol, Value: strs[1]}, 1},
+		// Unescaped, the backslash would escape the closing quote.
+		{"trailing backslash", qdb.ColumnEquals{Column: strCol, Value: strs[2]}, 2},
+		{"double quote", qdb.ColumnEquals{Column: strCol, Value: strs[3]}, 3},
 		// Unescaped, this value would close the literal and select every row.
-		{"quote injection", qdb.ColumnEquals{Column: "s", Value: strs[3]}, 3},
-		{"timestamp with offset", qdb.ColumnEquals{Column: "t", Value: offset}, 4},
+		{"quote injection", qdb.ColumnEquals{Column: strCol, Value: strs[4]}, 4},
+		{"timestamp with offset", qdb.ColumnEquals{Column: "t", Value: offset}, last},
 	}
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		tbl := literalTable(t, strs, times)
@@ -253,14 +261,14 @@ func TestReadFilterRendersLiterals(t *testing.T) {
 	})
 }
 
-// literalTable builds a table with a string column s and a timestamp
-// column t, one row per pair of values, a second apart. The batch is
-// released on the test's cleanup.
+// literalTable builds a table with the string column strCol and a
+// timestamp column t, one row per pair of values, a second apart. The
+// batch is released on the test's cleanup.
 func literalTable(t *testing.T, strs []string, times []time.Time) table.Table {
 	t.Helper()
 	tbl := table.Table{
 		Name:    "qdbtest_filter_literals",
-		Columns: []table.Column{{Name: "s", Type: qdbapi.TsColumnString}, {Name: "t", Type: qdbapi.TsColumnTimestamp}},
+		Columns: []table.Column{{Name: strCol, Type: qdbapi.TsColumnString}, {Name: "t", Type: qdbapi.TsColumnTimestamp}},
 	}
 	tsType := qdbapi.TsColumnTimestamp.ArrowType().(*arrow.TimestampType)
 	index := array.NewTimestampBuilder(memory.DefaultAllocator, tsType)
