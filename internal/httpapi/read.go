@@ -103,8 +103,8 @@ func readOptions(rawQuery string) (qdb.ReadOptions, error) {
 	return o, nil
 }
 
-// readAttrs returns the table and, when set, the range and the filter, as
-// the attributes of a table read's query line.
+// readAttrs returns the table and, when set, the range, as the attributes
+// of a table read's query line.
 func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 	attrs := []slog.Attr{slog.String(observe.KeyTable, name)}
 	if !o.Start.IsZero() {
@@ -113,16 +113,18 @@ func readAttrs(name string, o qdb.ReadOptions) []slog.Attr {
 	if !o.End.IsZero() {
 		attrs = append(attrs, slog.String(observe.KeyEnd, o.End.UTC().Format(time.RFC3339Nano)))
 	}
-	if len(o.Where) > 0 {
-		where := url.Values{}
-		for _, p := range o.Where {
-			where.Set(p.Column, p.Value)
-		}
-		// Encode escapes the pairs, so a value that holds & or = reads back
-		// unambiguously.
-		attrs = append(attrs, slog.String(observe.KeyWhere, where.Encode()))
-	}
 	return attrs
+}
+
+// whereText returns the pairs as URL query text, such as sym=abc&v=10.
+func whereText(where []qdb.ColumnEquals) string {
+	v := url.Values{}
+	for _, p := range where {
+		v.Set(p.Column, p.Value)
+	}
+	// Encode escapes the pairs, so a value that holds & or = reads back
+	// unambiguously.
+	return v.Encode()
 }
 
 // handleReadTable streams the table the path names in the negotiated
@@ -151,6 +153,11 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// The filter's values are data, so they go on a debug line, as the query
+	// route's statement does, and stay off the info query line.
+	if len(o.Where) > 0 {
+		observe.Logger(ctx).DebugContext(ctx, "read filter", slog.String(observe.KeyWhere, whereText(o.Where)))
 	}
 	enc := negotiate(r.Header.Get("Accept"))
 	cw := newCountingWriter(ctx, w, enc, start)

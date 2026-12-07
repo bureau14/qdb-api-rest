@@ -135,7 +135,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   literal one ulp off (sc-20368).
   `Accept` is negotiated as the query's. The read goes through
   `query.Stream`, which writes the query line with engine `bulk reader`,
-  the table, the range and the filter. The read runs inside the sink.
+  the table and the range. The handler writes the filter on a debug
+  line before the read. The read runs inside the sink.
   The status is decided before the sink runs: 404 on
   `qdb.IsTableNotFound`, and `writeClusterError` answers the other
   cluster errors by the table in ADR-0010. Under that table a bad
