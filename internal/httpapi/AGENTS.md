@@ -113,7 +113,9 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   `[start, end)`, with the pair judged by the binding.
   `?where.<column>=<value>` keeps the rows whose column holds the value,
   and several pairs join by AND. The column does not have to be among
-  the columns read. The value is written as the text formats write a
+  the columns read. `$timestamp` takes a filter like a timestamp column,
+  and a filter on `$table` is 400, because a read covers one table
+  (owner, 2026-12-07). The value is written as the text formats write a
   cell. An int64 column takes a whole number, and a double column takes
   a number. A timestamp column takes RFC 3339, and a blob column takes
   standard base64. A string or symbol column takes the text itself. A

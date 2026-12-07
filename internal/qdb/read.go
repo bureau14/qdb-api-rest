@@ -31,9 +31,10 @@ type ColumnEquals struct {
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
 // before any fetch. A read with Where answers only the rows that match
-// every pair, and a nil Where answers every row. The read refuses a
-// value that does not parse as its column's type and a double that is
-// not finite, and qdbd judges everything else about a pair. BatchSize is
+// every pair, and a nil Where answers every row. A pair may name
+// $timestamp and not $table. The read refuses a pair on $table, a value
+// that does not parse as its column's type and a double that is not
+// finite, and qdbd judges everything else about a pair. BatchSize is
 // the most rows one fetch returns, and zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
@@ -168,20 +169,29 @@ func literal(f arrow.Field, v string) (string, error) {
 }
 
 // whereClause renders the pairs as one WHERE clause over the table's
-// columns, joined by AND, or "" for no pairs. A value that does not parse
-// as its column's type, and a double that is not finite, fail with
-// ErrInvalidFilter.
+// columns and $timestamp, joined by AND, or "" for no pairs. A pair on
+// $table, a value that does not parse as its column's type, and a double
+// that is not finite fail with ErrInvalidFilter.
 func whereClause(byName map[string]arrow.Field, where []ColumnEquals) (string, error) {
 	if len(where) == 0 {
 		return "", nil
 	}
 	terms := make([]string, len(where))
 	for i, w := range where {
-		// A column outside byName, $table and $timestamp included, has no type
-		// to parse by, so its value goes in as a quoted string, which carries
-		// any text safely, and qdbd judges the pair.
+		// A read covers one table, so a pair on $table would match every row
+		// or none.
+		if w.Column == "$table" {
+			return "", fmt.Errorf("%w: $table cannot be filtered", ErrInvalidFilter)
+		}
+		f, ok := byName[w.Column]
+		if !ok && w.Column == "$timestamp" {
+			f, ok = specialFields[w.Column], true
+		}
+		// A column the table lacks has no type to parse by, so its value goes
+		// in as a quoted string, which carries any text safely, and qdbd
+		// judges the pair.
 		lit := quote(w.Value, '\'')
-		if f, ok := byName[w.Column]; ok {
+		if ok {
 			var err error
 			if lit, err = literal(f, w.Value); err != nil {
 				return "", err

@@ -256,6 +256,8 @@ func TestReadFilterRendersLiterals(t *testing.T) {
 		// Unescaped, this value would close the literal and select every row.
 		{"quote injection", qdb.ColumnEquals{Column: strCol, Value: strs[4]}, 4},
 		{"timestamp with offset", qdb.ColumnEquals{Column: "t", Value: offset}, last},
+		// literalTable puts row 2's index at 2020-01-01T00:00:02Z.
+		{"$timestamp", qdb.ColumnEquals{Column: "$timestamp", Value: "2020-01-01T00:00:02Z"}, 2},
 	}
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		tbl := literalTable(t, strs, times)
