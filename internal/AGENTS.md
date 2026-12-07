@@ -65,9 +65,17 @@ decisions are in `docs/adr/`.
   the sink runs, and it is not retried. The sink borrows each batch
   until yield returns, and the sequence releases it then, so a value
   that outlives the loop body is copied (a `Value` of an Arrow array
-  aliases the batch's buffers). A missing table, a bad range and
-  an unknown column fail before the sink runs. An empty table is one
-  empty batch of its schema, built from `ColumnsInfo`, so the sequence
+  aliases the batch's buffers). A missing table, a bad range, an
+  unknown requested column, a filter value that does not parse and a
+  filter that qdbd refuses fail before the sink runs. A filter is a
+  list of equality pairs (`ColumnEquals`). `whereClause` renders them
+  as the bulk reader's WHERE clause, typed by the columns that the read
+  fetches before it opens the reader, and `celltext.Parse` parses each
+  value as the text formats write a cell. The server refuses only a
+  value that does not parse, because an unquoted number or time must be
+  parsed to keep the clause safe. qdbd judges everything else, and
+  stricter checks belong in QuasarDB (owner, 2026-12-07). An empty
+  table is one empty batch of its schema, built from `ColumnsInfo`, so the sequence
   is never empty. The Arrow type of a column type is the binding's
   `TsColumnType.ArrowType` (a symbol reads as a string). The server
   declares no map of its own. One C API defect surfaces here without a

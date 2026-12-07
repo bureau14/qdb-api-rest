@@ -6,34 +6,50 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
 
+	"github.com/bureau14/qdb-api-rest/internal/celltext"
 	"github.com/bureau14/qdb-api-rest/internal/model"
 )
+
+// ColumnEquals is one equality filter of a table read. It keeps the rows
+// whose Column holds Value. Value is text as the text formats write a
+// cell, such as 10 for an int64 column.
+type ColumnEquals struct {
+	Column, Value string
+}
 
 // ReadOptions narrows a table read. A nil Columns reads every column,
 // $table and $timestamp first. A named list reads those columns in that
 // order, with the specials only when named. Start and End are both set
 // or both zero. The binding judges the pair when the reader opens,
-// before any fetch. BatchSize is the most rows one fetch returns, and
-// zero means model.BatchSize.
+// before any fetch. Where keeps the rows that match every pair, and nil
+// keeps every row. The read refuses a value that does not parse as its
+// column's type, and qdbd judges everything else about a pair. BatchSize
+// is the most rows one fetch returns, and zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
 	Start, End time.Time
+	Where      []ColumnEquals
 	BatchSize  int
 }
 
 // readerOptions converts the options into the bulk reader's options for
-// a read of the table called name. A zero range is no range, so the
-// binding reads the whole table.
-func (o ReadOptions) readerOptions(name string) qdbapi.ReaderOptions {
+// a read of the table called name, with clause as its WHERE clause. A
+// zero range is no range, so the binding reads the whole table, and an
+// empty clause keeps every row.
+func (o ReadOptions) readerOptions(name, clause string) qdbapi.ReaderOptions {
 	return qdbapi.NewReaderOptions().
 		WithTables([]string{name}).
 		WithColumns(o.Columns).
 		WithTimeRange(o.Start, o.End).
+		WithFilter(clause).
 		WithBatchSize(cmp.Or(o.BatchSize, model.BatchSize))
 }
 
@@ -42,6 +58,10 @@ func (o ReadOptions) readerOptions(name string) qdbapi.ReaderOptions {
 // fetch. The schema of an empty table is built from the table's
 // metadata, which catches the unknown column first.
 var ErrUnknownColumn = errors.New("qdb: unknown column")
+
+// ErrInvalidFilter is the read error for a filter value that does not
+// parse as its column's type.
+var ErrInvalidFilter = errors.New("qdb: invalid filter")
 
 // specialFields are the two columns every table has and the reader
 // answers non-nullable: the table a row came from and its index.
@@ -89,6 +109,78 @@ func schemaOf(cols []qdbapi.TsColumnInfo, o ReadOptions) (*arrow.Schema, error) 
 	return arrow.NewSchema(picked, nil), nil
 }
 
+// quote returns s between two quote marks q, with a backslash before
+// each q and each backslash in s. qdbd reads a string literal between
+// single quotes and a name between double quotes this way.
+func quote(s string, q byte) string {
+	// qdbd refuses the SQL doubled quote, as in 'it''s', so a backslash
+	// escapes q. The backslash itself is escaped too, or a value that ends
+	// in a backslash would escape the closing quote.
+	r := strings.NewReplacer(`\`, `\\`, string(q), `\`+string(q))
+	return string(q) + r.Replace(s) + string(q)
+}
+
+// literal renders the text v as a WHERE literal for the field: parsed and
+// without quotes for an int64, a double and a timestamp, and quoted for a
+// string, a symbol and a blob. A text the field's type cannot hold fails
+// with ErrInvalidFilter, which names the column and the text.
+func literal(f arrow.Field, v string) (string, error) {
+	// A number or a time goes into the clause without quotes, so only a
+	// parsed value may go there, or a value such as `1 OR 1=1` would select
+	// every row.
+	cell, err := celltext.Parse(f, v)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s %q: %w", ErrInvalidFilter, f.Name, v, err)
+	}
+	defer cell.Release()
+	switch a := cell.(type) {
+	case *array.Int64:
+		return strconv.FormatInt(a.Value(0), 10), nil
+	case *array.Float64:
+		// The shortest form round-trips the float64, and qdbd accepts its
+		// exponent forms, such as 1e+300.
+		return strconv.FormatFloat(a.Value(0), 'g', -1, 64), nil
+	case *array.Timestamp:
+		// qdbd refuses a timestamp with an offset or between quotes, so the
+		// time goes in bare and in UTC.
+		return time.Unix(0, int64(a.Value(0))).UTC().Format(celltext.TimestampLayout), nil
+	case *array.String:
+		return quote(a.Value(0), '\''), nil
+	case *array.Binary:
+		// qdbd compares a blob with a quoted literal, so the decoded bytes go
+		// in as one.
+		return quote(string(a.Value(0)), '\''), nil
+	}
+	// No type reaches this line, because celltext.Parse builds only the
+	// five types above and refuses any other.
+	return "", fmt.Errorf("%w: %s has type %s", ErrInvalidFilter, f.Name, f.Type)
+}
+
+// whereClause renders the pairs as one WHERE clause over the table's
+// columns, joined by AND, or "" for no pairs. A value that does not parse
+// as its column's type fails with ErrInvalidFilter.
+func whereClause(byName map[string]arrow.Field, where []ColumnEquals) (string, error) {
+	if len(where) == 0 {
+		return "", nil
+	}
+	terms := make([]string, len(where))
+	for i, w := range where {
+		// A column the table lacks has no type to parse by, so its value goes
+		// in as a quoted string, which carries any text safely, and qdbd
+		// judges the name.
+		lit := quote(w.Value, '\'')
+		if f, ok := byName[w.Column]; ok {
+			var err error
+			if lit, err = literal(f, w.Value); err != nil {
+				return "", err
+			}
+		}
+		// qdbd reads names such as `a b` and `1x` only between double quotes.
+		terms[i] = quote(w.Column, '"') + " = " + lit
+	}
+	return "WHERE " + strings.Join(terms, " AND "), nil
+}
+
 // lent turns the batches the reader owns into the lent model.Batches. The
 // schema is the reader's, and it shapes the empty batch that an empty
 // table yields.
@@ -123,43 +215,53 @@ func lent(owned iter.Seq2[arrow.RecordBatch, error], schema *arrow.Schema) model
 // Read reads the table through the bulk reader and hands its batches to
 // the sink, one per fetch. The next batch is fetched only when yield
 // returns. An error before the sink runs comes from the table, the range,
-// a column or the breaker. The sink's own error is returned unchanged.
+// a column, the filter or the breaker. The sink's own error is returned
+// unchanged.
 func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) error) error {
 	// Everything that can refuse the read runs before the sink, so a caller
 	// that decides a status, such as the HTTP handler, decides it before
 	// the first byte.
 	//
-	//  1. It opens the reader under the breaker. The binding judges the
-	//     range and the batch size, and the cluster judges whether the
-	//     table exists.
-	//  2. It fetches the table's columns under the breaker, because an
-	//     empty table's schema comes from them.
-	//  3. It shapes that schema under the options, which finds an unknown
-	//     column.
-	//  4. It runs the sink over the lent batches.
+	//  1. It fetches the table's columns under the breaker, and the cluster
+	//     judges whether the table exists. The columns come first, because
+	//     both the schema of an empty table and the filter's clause depend
+	//     on them.
+	//  2. It shapes the schema under the options, which finds an unknown
+	//     requested column.
+	//  3. It renders the filter as a WHERE clause, which finds a value that
+	//     does not parse as its column's type.
+	//  4. It opens the reader under the breaker. The binding judges the
+	//     range and the batch size, and qdbd judges the clause.
+	//  5. It runs the sink over the lent batches.
 
-	// 1. open the reader
+	// 1. fetch the columns
+	cols, err := s.columns(name)
+	if err != nil {
+		return err
+	}
+	// 2. shape the schema
+	schema, err := schemaOf(cols, o)
+	if err != nil {
+		return err
+	}
+	// 3. render the filter
+	_, byName := dataFields(cols)
+	clause, err := whereClause(byName, o.Where)
+	if err != nil {
+		return err
+	}
+	// 4. open the reader
 	var rd qdbapi.Reader
-	err := s.gate.run(func() error {
+	err = s.gate.run(func() error {
 		var err error
-		rd, err = qdbapi.NewReader(s.session, o.readerOptions(name))
+		rd, err = qdbapi.NewReader(s.session, o.readerOptions(name, clause))
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	defer rd.Close()
-	// 2. fetch the columns
-	cols, err := s.columns(name)
-	if err != nil {
-		return err
-	}
-	// 3. shape the schema
-	schema, err := schemaOf(cols, o)
-	if err != nil {
-		return err
-	}
-	// 4. run the sink
+	// 5. run the sink
 	err = sink(lent(rd.Arrow(), schema))
 	// The fetches run inside the sink, outside the gate, so their errors
 	// come mixed with the sink's own, such as a broken pipe to the client.
