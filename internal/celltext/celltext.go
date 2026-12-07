@@ -30,7 +30,9 @@ const TimestampLayout = "2006-01-02T15:04:05.000000000Z"
 // and a float through strconv, a timestamp in RFC 3339, a string as its
 // own bytes, a blob through standard base64. The function returns the
 // strconv, time or base64 error as is, and the caller adds where the
-// text came from, such as the row and the column.
+// text came from, such as the row and the column. A text that fails to
+// parse still appends a value, so the caller discards the builder on any
+// error, as a decoder that returns no batches does.
 func Appender(b array.Builder) (func(string) error, bool) {
 	// The Builder interface has no typed Append, so the switch on the
 	// concrete builder runs once per column and each cell costs one typed
@@ -51,6 +53,8 @@ func Appender(b array.Builder) (func(string) error, bool) {
 			b.Append(v)
 			return err
 		}, true
+	// The binding types every timestamp column in nanoseconds, so the
+	// closure appends nanoseconds without reading the builder's unit.
 	case *array.TimestampBuilder:
 		return func(s string) error {
 			t, err := time.Parse(time.RFC3339Nano, s)
