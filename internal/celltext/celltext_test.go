@@ -6,9 +6,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 )
 
-// TestParseRefusesTimestampOutsideNanosRange: a timestamp that RFC 3339
-// can write and int64 nanoseconds cannot hold is refused, on both sides
-// of the range.
+// TestParseRefusesTimestampOutsideNanosRange checks that Parse refuses a
+// timestamp that RFC 3339 can write and int64 nanoseconds cannot hold, on
+// both sides of the range.
 func TestParseRefusesTimestampOutsideNanosRange(t *testing.T) {
 	f := arrow.Field{Name: "t", Type: &arrow.TimestampType{Unit: arrow.Nanosecond}}
 	// 2262-04-11T23:47:16.854775807Z is the last time int64 nanoseconds
