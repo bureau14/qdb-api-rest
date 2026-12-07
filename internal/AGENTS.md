@@ -271,7 +271,7 @@ decisions are in `docs/adr/`.
 - Every query writes one `query` line at info through `query.Stream`:
   engine, plane, `duration_ms`, rows, outcome and the error. `query.Run`
   writes it for both engines, and the table reader writes it with
-  engine `bulk reader`, the table and the range. A `query statement` line at debug comes
+  engine `bulk reader`, the table, the range and the filter. A `query statement` line at debug comes
   before the run with the statement, which the process logger truncates
   at `observability.log.statement_max_bytes`. `query.Stream` says what each outcome
   means.

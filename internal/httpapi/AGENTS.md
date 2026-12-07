@@ -110,12 +110,29 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   answers those fields in that order, with `$table` and `$timestamp`
   only when named. Without `?columns` it answers every column, the two
   first. `?start=&end=` are RFC 3339, both or neither, and the range is
-  `[start, end)`, with the pair judged by the binding. `Accept` is
-  negotiated as the query's. The read goes through `query.Stream`,
-  which writes the query line with engine `bulk reader`, the table and
-  the range. The read runs inside the sink. The status
-  is decided before the sink runs: 404 on `qdb.IsTableNotFound`, and 400
-  for a bad range, an unknown column and anything else the cluster
+  `[start, end)`, with the pair judged by the binding.
+  `?where.<column>=<value>` keeps the rows whose column holds the value,
+  and several pairs join by AND. The column does not have to be among
+  the columns read. The value is written as the text formats write a
+  cell: an int64 column takes a whole number, a double column a number,
+  a timestamp column RFC 3339, a blob column standard base64, and a
+  string or symbol column the text itself. A filter is literal equality
+  only, and it stays on the GET route (owner, 2026-12-07). Ranges, OR,
+  NULL tests and a POST route with a structured filter are later work.
+  The `where.` prefix keeps a column name from colliding with `start`,
+  `end`, `columns`, `batch_size` and any later parameter (owner,
+  2026-12-07). A repeated column is 400, and the form stays free for OR
+  (owner, 2026-12-07). A query string that does not parse is 400,
+  because the standard library would drop a malformed pair and read no
+  filter. A value that does not parse as its column's type is 400. qdbd
+  judges the rest: what it refuses is 400, and an unknown column, an
+  empty value, `inf` or `nan` match no row (owner, 2026-12-07).
+  `Accept` is negotiated as the query's. The read goes through
+  `query.Stream`, which writes the query line with engine `bulk reader`,
+  the table, the range and the filter. The read runs inside the sink.
+  The status is decided before the sink runs: 404 on
+  `qdb.IsTableNotFound`, and 400 for a bad range, an unknown column, a
+  filter value that does not parse and anything else the cluster
   answered, through `writeClusterError`. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
   held until the client has read. The sink's error is kept apart from
