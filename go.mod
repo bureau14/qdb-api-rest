@@ -8,7 +8,7 @@ require (
 	github.com/apache/arrow-adbc/go/adbc v1.13.0
 	github.com/apache/arrow-adbc/go/driver v1.13.0
 	github.com/apache/arrow-go/v18 v18.8.0
-	github.com/bureau14/qdb-api-go/v3 v3.9.1-0.20261105121240-928c48b1b766
+	github.com/bureau14/qdb-api-go/v3 v3.9.1-0.20261207055945-a625806c7b2f
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-viper/mapstructure/v2 v2.5.0
