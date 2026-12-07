@@ -332,6 +332,8 @@ func CellText(tbl Table, column string, row int) (string, bool) {
 		// renders a double.
 		return strconv.FormatFloat(a.Value(row), 'g', -1, 64), true
 	case *array.Timestamp:
+		// RFC 3339 in UTC with nine fractional digits, which holds the stored
+		// nanoseconds exactly.
 		return time.Unix(0, int64(a.Value(row))).UTC().Format(celltext.TimestampLayout), true
 	case *array.String:
 		return a.Value(row), comparable(a.Value(row))
