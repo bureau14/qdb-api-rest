@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +32,9 @@ type ColumnEquals struct {
 // or both zero. The binding judges the pair when the reader opens,
 // before any fetch. A read with Where answers only the rows that match
 // every pair, and a nil Where answers every row. The read refuses a
-// value that does not parse as its column's type, and qdbd judges
-// everything else about a pair. BatchSize is the most rows one fetch
-// returns, and zero means model.BatchSize.
+// value that does not parse as its column's type and a double that is
+// not finite, and qdbd judges everything else about a pair. BatchSize is
+// the most rows one fetch returns, and zero means model.BatchSize.
 type ReadOptions struct {
 	Columns    []string
 	Start, End time.Time
@@ -61,7 +62,8 @@ func (o ReadOptions) readerOptions(name, clause string) qdbapi.ReaderOptions {
 var ErrUnknownColumn = errors.New("qdb: unknown column")
 
 // ErrInvalidFilter is the read error for a filter value that does not
-// parse as its column's type.
+// parse as its column's type, or a double filter value that is not
+// finite.
 var ErrInvalidFilter = errors.New("qdb: invalid filter")
 
 // specialFields are the two columns every table has and the reader
@@ -123,8 +125,9 @@ func quote(s string, q byte) string {
 
 // literal renders the text v as a WHERE literal for the field: parsed and
 // without quotes for an int64, a double and a timestamp, and quoted for a
-// string, a symbol and a blob. A text the field's type cannot hold fails
-// with ErrInvalidFilter, which names the column and the text.
+// string, a symbol and a blob. A text the field's type cannot hold, and
+// an infinity or NaN for a double, fail with ErrInvalidFilter, which
+// names the column and the text.
 func literal(f arrow.Field, v string) (string, error) {
 	// A number or a time goes into the clause without quotes, so only a
 	// parsed value may go there, or a value such as `1 OR 1=1` would select
@@ -138,9 +141,13 @@ func literal(f arrow.Field, v string) (string, error) {
 	case *array.Int64:
 		return strconv.FormatInt(a.Value(0), 10), nil
 	case *array.Float64:
+		// FormatFloat writes an infinity and NaN as the bare words +Inf and
+		// NaN, which qdbd may read as column names.
+		if math.IsInf(a.Value(0), 0) || math.IsNaN(a.Value(0)) {
+			return "", fmt.Errorf("%w: %s %q: not a finite number", ErrInvalidFilter, f.Name, v)
+		}
 		// The shortest form round-trips the float64, and qdbd accepts its
-		// exponent forms, such as 1e+300. inf and nan come out as +Inf and
-		// NaN, which match no row in qdbd, not even a stored infinity.
+		// exponent forms, such as 1e+300.
 		return strconv.FormatFloat(a.Value(0), 'g', -1, 64), nil
 	case *array.Timestamp:
 		// qdbd refuses a timestamp with an offset or between quotes, and it
@@ -163,7 +170,8 @@ func literal(f arrow.Field, v string) (string, error) {
 
 // whereClause renders the pairs as one WHERE clause over the table's
 // columns, joined by AND, or "" for no pairs. A value that does not parse
-// as its column's type fails with ErrInvalidFilter.
+// as its column's type, and a double that is not finite, fail with
+// ErrInvalidFilter.
 func whereClause(byName map[string]arrow.Field, where []ColumnEquals) (string, error) {
 	if len(where) == 0 {
 		return "", nil
@@ -234,7 +242,8 @@ func (s *Session) Read(name string, o ReadOptions, sink func(model.Batches) erro
 	//  2. It shapes the schema under the options, which finds an unknown
 	//     requested column.
 	//  3. It renders the filter as a WHERE clause, which finds a value that
-	//     does not parse as its column's type.
+	//     does not parse as its column's type and a double that is not
+	//     finite.
 	//  4. It opens the reader under the breaker. The binding judges the
 	//     range and the batch size, and qdbd judges the clause.
 	//  5. It runs the sink over the lent batches.

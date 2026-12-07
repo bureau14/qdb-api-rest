@@ -125,10 +125,12 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   column is 400, and the form stays free for OR (owner, 2026-12-07). A
   query string that does not parse is 400, because the standard library
   would drop a malformed pair and read no filter. qdbd judges every
-  value that parses as its column's type (owner, 2026-12-07). An unknown
-  column, an empty string or symbol value, and `inf` or `nan` on a
-  double column match no row. An empty value on an int64, double or
-  timestamp column does not parse. A filter on some doubles, such as
+  value that parses as its column's type (owner, 2026-12-07). The one
+  exception is `inf`, `-inf` and `nan` on a double column, which are
+  400, because the clause would carry them as the bare words `+Inf` and
+  `NaN`, which qdbd may read as column names (owner, 2026-12-07). An
+  unknown column and an empty string or symbol value match no row. An
+  empty value on an int64, double or timestamp column does not parse. A filter on some doubles, such as
   `9.031282388605177e-10`, matches no row, because qdbd parses their
   literal one ulp off (sc-20368).
   `Accept` is negotiated as the query's. The read goes through

@@ -149,6 +149,8 @@ func TestErrorRows(t *testing.T) {
 			// One value stands for every value that does not parse, because the
 			// decoder tests pin the parse of each type.
 			"read: where value does not parse": {http.MethodGet, read(a.Name, "where.c0=1.5"), "", bearer, http.StatusBadRequest, ""},
+			// Table b's c0 is a double, and ParseFloat accepts nan.
+			"read: where nan on a double": {http.MethodGet, read(b.Name, "where.c0=nan"), "", bearer, http.StatusBadRequest, ""},
 			// the ingest
 			"ingest: no token":                 {http.MethodPost, ingest(""), csvHeader, map[string]string{"Content-Type": encoding.CSVContentType}, http.StatusUnauthorized, "Bearer"},
 			"ingest: text body":                {http.MethodPost, ingest(""), csvHeader, withHeader(csvBody, "Content-Type", "text/plain"), http.StatusUnsupportedMediaType, ""},

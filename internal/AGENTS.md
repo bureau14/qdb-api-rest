@@ -73,9 +73,11 @@ decisions are in `docs/adr/`.
   columns before it opens the reader, `whereClause` looks up each
   pair's column type among them, and
   `celltext.Parse` parses each value as the CSV and NDJSON formats
-  write a cell. The server refuses only a
-  value that does not parse, because an unquoted number or time must be
-  parsed to keep the clause safe. qdbd judges everything else, and
+  write a cell. The server refuses a value that does not parse, because
+  an unquoted number or time must be parsed to keep the clause safe. It
+  also refuses an infinity or NaN on a double column, because the clause
+  would carry the bare words `+Inf` and `NaN`, which qdbd may read as
+  column names (owner, 2026-12-07). qdbd judges everything else, and
   stricter checks belong in QuasarDB (owner, 2026-12-07). An empty
   table is one empty batch of its schema, built from `ColumnsInfo`, so the sequence
   is never empty. The Arrow type of a column type is the binding's
