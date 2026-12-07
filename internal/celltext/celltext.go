@@ -54,7 +54,13 @@ func Appender(b array.Builder) (func(string) error, bool) {
 	case *array.TimestampBuilder:
 		return func(s string) error {
 			t, err := time.Parse(time.RFC3339Nano, s)
-			b.Append(arrow.Timestamp(t.UnixNano()))
+			ns := t.UnixNano()
+			b.Append(arrow.Timestamp(ns))
+			// UnixNano wraps without an error outside the years 1678 to 2262,
+			// so a time that does not read back the same is out of range.
+			if err == nil && !time.Unix(0, ns).Equal(t) {
+				err = fmt.Errorf("%s: outside the nanosecond range of int64", s)
+			}
 			return err
 		}, true
 	case *array.StringBuilder:
