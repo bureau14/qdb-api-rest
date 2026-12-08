@@ -66,18 +66,15 @@ func EmptyBatch(schema *arrow.Schema) arrow.RecordBatch {
 	return rec
 }
 
-// Weigh returns the weight of each row of a batch, in row order. Rebatch
-// keeps the total weight of each batch it yields within its bound, except
-// a batch of one row that alone weighs more.
-type Weigh func(arrow.RecordBatch) []int64
+// Weigh returns the weight of one row of a batch, the row counted from the
+// batch's first row. Rebatch keeps the total weight of each batch it
+// yields within its bound, except a batch of one row that alone weighs
+// more.
+type Weigh func(rec arrow.RecordBatch, row int) int64
 
 // WeighOne weighs every row 1, so Rebatch cuts by row count.
-func WeighOne(rec arrow.RecordBatch) []int64 {
-	w := make([]int64, rec.NumRows())
-	for i := range w {
-		w[i] = 1
-	}
-	return w
+func WeighOne(arrow.RecordBatch, int) int64 {
+	return 1
 }
 
 // offsetBytes returns the width of one offset in a string, binary or list
@@ -150,28 +147,32 @@ func valueBytes(arr arrow.Array, start, end int) int64 {
 	return util.TotalArraySize(arr) * n / int64(arr.Len())
 }
 
-// WeighValueBytes weighs each row by the bytes its values carry in an IPC
+// WeighValueBytes weighs a row by the bytes its values carry in an IPC
 // message, so Rebatch cuts by message size. Validity bitmaps, padding and
 // message metadata are not counted, and the caller's bound leaves room for
 // them, as maxMessageBytes of the Flight server does.
-func WeighValueBytes(rec arrow.RecordBatch) []int64 {
-	w := make([]int64, rec.NumRows())
+func WeighValueBytes(rec arrow.RecordBatch, row int) int64 {
+	var total int64
 	for _, col := range rec.Columns() {
-		for i := range w {
-			w[i] += valueBytes(col, i, i+1)
-		}
+		total += valueBytes(col, row, row+1)
 	}
-	return w
+	return total
 }
 
-// cutEnd returns the end, excluded, of the longest slice that starts at
-// row start and whose weights w sum to at most max. The slice always holds
-// the row at start, even when that row alone weighs more.
-func cutEnd(w []int64, start int, max int64) int {
+// cutEnd returns the end, excluded, of the longest slice of rec that
+// starts at row start and whose rows weigh at most max in total under
+// weigh. The slice always holds the row at start, even when that row alone
+// weighs more.
+func cutEnd(rec arrow.RecordBatch, weigh Weigh, start int, max int64) int {
 	// Taking the first row keeps the caller's walk advancing.
-	end, total := start+1, w[start]
-	for end < len(w) && total+w[end] <= max {
-		total += w[end]
+	n := int(rec.NumRows())
+	end, total := start+1, weigh(rec, start)
+	for end < n {
+		w := weigh(rec, end)
+		if total+w > max {
+			break
+		}
+		total += w
 		end++
 	}
 	return end
@@ -187,12 +188,14 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 	//
 	// 1. An error passes through before any weighing, because its batch is
 	//    nil. It is the last element of src, so the sequence ends with it.
-	// 2. A batch whose weights fit in max passes through as it is, so a
-	//    batch of no rows keeps the schema in front of every receiver.
+	// 2. A batch whose first cut reaches its last row passes through as it
+	//    is. A batch of no rows has no row to cut and passes through too,
+	//    so it keeps the schema in front of every receiver.
 	// 3. A larger batch is cut into slices, each lent like the source batch
 	//    and released after yield returns. A slice always takes its first
 	//    row, so a row heavier than max goes out alone and the walk cannot
-	//    stall.
+	//    stall. The first slice ends where step 2's cut ended, so no row is
+	//    weighed twice except the one that ends a slice.
 
 	// A max below 1 fits no row, so every row would go out alone. Every
 	// caller passes a checked size or a constant, so such a max is a
@@ -209,12 +212,12 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 			}
 
 			// 2. pass through what fits
-			w := weigh(rec)
-			var total int64
-			for _, x := range w {
-				total += x
+			n := int(rec.NumRows())
+			end := n
+			if n > 0 {
+				end = cutEnd(rec, weigh, 0, max)
 			}
-			if total <= max {
+			if end == n {
 				if !yield(rec, nil) {
 					return
 				}
@@ -222,15 +225,16 @@ func Rebatch(src Batches, max int64, weigh Weigh) Batches {
 			}
 
 			// 3. cut the rest
-			for start := 0; start < len(w); {
-				end := cutEnd(w, start, max)
+			for start := 0; start < n; start = end {
+				if start > 0 {
+					end = cutEnd(rec, weigh, start, max)
+				}
 				s := rec.NewSlice(int64(start), int64(end))
 				more := yield(s, nil)
 				s.Release()
 				if !more {
 					return
 				}
-				start = end
 			}
 		}
 	}

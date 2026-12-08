@@ -278,6 +278,15 @@ func sum(w []int64) int64 {
 	return total
 }
 
+// rowWeights returns WeighValueBytes of each row of rec, in row order.
+func rowWeights(rec arrow.RecordBatch) []int64 {
+	w := make([]int64, rec.NumRows())
+	for i := range w {
+		w[i] = WeighValueBytes(rec, i)
+	}
+	return w
+}
+
 // TestRebatchValueBytesSlicesRowsInOrder checks that Rebatch under
 // WeighValueBytes returns every source row once, in order, in batches
 // whose value bytes stay within max unless a batch is one row, for sliced
@@ -357,7 +366,7 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 			if mem.CurrentAlloc() != held {
 				t.Fatalf("%d bytes held at a batch, the source holds %d", mem.CurrentAlloc(), held)
 			}
-			batches = append(batches, seen{rec.NumRows(), sum(WeighValueBytes(rec)), bodyBytes(t, rec)})
+			batches = append(batches, seen{rec.NumRows(), sum(rowWeights(rec)), bodyBytes(t, rec)})
 			strs := rec.Column(1).(*array.String)
 			for i, n := range rec.Column(0).(*array.Int64).Int64Values() {
 				// The string starts with the row number, so a string column
@@ -432,7 +441,7 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 				batch = append(batch, wideRow{pad: p})
 			}
 			rec := wideBatch(mem, 0, 0, batch)
-			max := r.max(WeighValueBytes(rec))
+			max := r.max(rowWeights(rec))
 			src := func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }
 			var counts []int64
 			through := false
@@ -530,7 +539,7 @@ func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 			// from the parent's first row gets other rows' sizes.
 			rec := full.NewSlice(skip, rows+skip)
 			full.Release()
-			weight, body := sum(WeighValueBytes(rec)), bodyBytes(t, rec)
+			weight, body := sum(rowWeights(rec)), bodyBytes(t, rec)
 			rec.Release()
 			// An exact layout lies within the slack under the body, and a
 			// layout overstated on purpose must not fall under the body.
