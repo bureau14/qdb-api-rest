@@ -136,8 +136,8 @@ decisions are in `docs/adr/`.
   API's table metadata call: `$timestamp` then the columns, the symtable
   on a symbol field and the shard size and TTL on the schema, under the
   `Meta*` keys of `table.go`. It runs through one leased session. Any
-  failed lookup fails the listing, and an ended context stops it before
-  the next lookup. `TableSchemas` says why one session holds the listing
+  failed lookup fails the listing, and an ended context stops it at the
+  next name. `TableSchemas` says why one session holds the listing
   and its lookups, and `schemaOfMetadata` says why the schema has its
   shape. `Cluster.Table` is one
   table's schema in the same shape with its tags, through one leased

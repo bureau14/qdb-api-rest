@@ -243,8 +243,8 @@ func (s *Session) tableSchema(name string) (*arrow.Schema, error) {
 // accepts, with the schema of each, in the order the cluster reports them,
 // qdbd's own $qdb. tables included, through one leased session. It calls
 // admit for a name before it fetches that name's metadata. Any failed
-// lookup fails the listing, and a context that ends stops it before the
-// next lookup with the context's error. The listing is retried once on a
+// lookup fails the listing, and a context that ends stops it at the next
+// name with the context's error. The listing is retried once on a
 // retryable failure, as a read is, and a retry calls admit again for each
 // name.
 func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) bool) ([]TableSchema, error) {
@@ -271,14 +271,17 @@ func (c *Cluster) TableSchemas(ctx context.Context, u User, admit func(string) b
 		out = make([]TableSchema, 0, len(names))
 		for _, name := range names {
 			// 2. fetch the admitted names
-			if !admit(name) {
-				continue
-			}
+			admitted := admit(name)
 			// The metadata call takes no context, so this check keeps a
 			// caller that left from holding the session through the
-			// remaining lookups. Call does not retry the cancellation.
+			// remaining lookups. It runs for every name after admit, so a
+			// context that ends while admit rejects the remaining names still
+			// fails the listing. Call does not retry the cancellation.
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if !admitted {
+				continue
 			}
 			schema, err := s.tableSchema(name)
 			// A table that vanishes after s.tables fails the listing, which
