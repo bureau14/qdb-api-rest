@@ -42,7 +42,10 @@ func eachCluster(t *testing.T, test func(t *testing.T, spec qdbtest.Cluster)) {
 	}
 }
 
-// closeCluster drains a cluster within a bounded context.
+// closeCluster drains a cluster within a bounded context. A test that
+// removes tables in t.Cleanup registers closeCluster with t.Cleanup right
+// after New. Cleanups run after defers and in reverse order, so the
+// removals then run on the open cluster.
 func closeCluster(t *testing.T, c *Cluster) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -319,7 +322,7 @@ func TestIdleUserPoolEvicted(t *testing.T) {
 func TestTables(t *testing.T) {
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
-		defer closeCluster(t, c)
+		t.Cleanup(func() { closeCluster(t, c) })
 		u := userOf(spec)
 		ctx := context.Background()
 
@@ -373,7 +376,7 @@ func TestTableSchemas(t *testing.T) {
 	// 4. It compares the shard size and the TTL.
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
-		defer closeCluster(t, c)
+		t.Cleanup(func() { closeCluster(t, c) })
 		u := userOf(spec)
 		ctx := context.Background()
 
@@ -460,38 +463,48 @@ func TestTableSchemas(t *testing.T) {
 }
 
 // TestTableSchemasStopsWhenCancelled: on both clusters, a context that
-// ends during the listing stops TableSchemas before the next lookup with
-// the context's error.
+// ends during the listing stops TableSchemas at the next name with the
+// context's error, whether admit accepts or rejects that name.
 func TestTableSchemasStopsWhenCancelled(t *testing.T) {
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
-		defer closeCluster(t, c)
+		t.Cleanup(func() { closeCluster(t, c) })
 		u := userOf(spec)
 
-		name := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
-		if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
-			t.Fatalf("create %s: %v", name, err)
-		}
-		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+		for _, admit := range []bool{true, false} {
+			t.Run(fmt.Sprintf("admit=%v", admit), func(t *testing.T) {
+				name := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
+				if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+					t.Fatalf("create %s: %v", name, err)
+				}
+				t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		// The predicate ends the context and drops its table before it
-		// admits it, so the lookup would fail with not found, and only a
-		// check before the lookup answers the context's error.
-		_, err := c.TableSchemas(ctx, u, func(n string) bool {
-			if n != name {
-				return false
-			}
-			cancel()
-			if err := c.RemoveTable(context.Background(), u, n); err != nil {
-				t.Errorf("drop %s: %v", n, err)
-			}
-			return true
-		})
-		// Call passes the caller's cancellation through without a retry.
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("want context.Canceled, got %v", err)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				// The predicate ends the context when it reaches its table.
+				// An admitted table is dropped first, so its lookup would
+				// fail with not found. A rejected table may be the last
+				// name, so no later lookup would notice the cancellation.
+				// Either way, only the check after admit answers the
+				// context's error.
+				_, err := c.TableSchemas(ctx, u, func(n string) bool {
+					if n != name {
+						return false
+					}
+					cancel()
+					if admit {
+						if err := c.RemoveTable(context.Background(), u, n); err != nil {
+							t.Errorf("drop %s: %v", n, err)
+						}
+					}
+					return admit
+				})
+				// Call passes the caller's cancellation through without a
+				// retry.
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("want context.Canceled, got %v", err)
+				}
+			})
 		}
 	})
 }
