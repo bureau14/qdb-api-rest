@@ -20,12 +20,15 @@ and the v2 handlers these routes call are in `internal/httpapi/AGENTS.md`.
   2026-11-05). The token lives `auth.access_ttl`, and a v1 client logs
   in again on a 401.
 - The query reads `{"query"}` under any Content-Type, as the login reads
-  its body, after the token, because the old server authenticated before
-  it bound the body. It reads at most `httpapi.MaxBodyBytes`, the v2 cap.
+  its body. It reads at most `httpapi.MaxBodyBytes`, the v2 cap.
 - No token is 401 `{"code","message"}`, an empty body 422 code 602, and a
   body that does not decode or exceeds the cap 400 code 400. The 400 with
   code 400 is the shape the old server's framework, go-openapi, answered
-  for a body it could not read.
+  for a body it could not read. The old server authenticated before it
+  bound the body, so before it answers a body error, the query asks
+  `GET /api/v2/session` whether v2 accepts the token. That route makes no
+  cluster call. A 401 there answers 401, so an expired token outranks a
+  refused body.
 - The token is the `Authorization` header without one optional,
   case-sensitive `Bearer `, then `?token=`, each forwarded as the v2
   bearer, the first that is not 401 winning. v1 forwards the token and
