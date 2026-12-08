@@ -333,6 +333,10 @@ func TestQueryErrors(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		ctx, h := newServer(t, f.Cluster)
 		token := mintAccess(t, ctx, f.User)
+		expired, err := auth.TokensFrom(ctx).Mint(auth.Claims{Username: f.User.Username, SecretKey: f.User.SecretKey, Typ: "access", SessionID: "sid-1", ExpiresAt: time.Now().Add(-time.Minute).Unix()})
+		if err != nil {
+			t.Fatalf("mint: %v", err)
+		}
 		rows := []struct {
 			name, header, param, body string
 			status, code              int
@@ -354,6 +358,11 @@ func TestQueryErrors(t *testing.T) {
 			// The token check comes before the read, so a body over the cap
 			// without a token is still 401.
 			{"over the cap, no token", "", "", queryBody(strings.Repeat("x", httpapi.MaxBodyBytes)), http.StatusUnauthorized, http.StatusUnauthorized},
+			// An expired token outranks every refused body, so a client that
+			// sent one learns to log in again.
+			{"over the cap, expired token", "Bearer " + expired, "", queryBody(strings.Repeat("x", httpapi.MaxBodyBytes)), http.StatusUnauthorized, http.StatusUnauthorized},
+			{"empty body, expired token", "Bearer " + expired, "", "", http.StatusUnauthorized, http.StatusUnauthorized},
+			{"undecodable, expired token", "Bearer " + expired, "", `{"query":`, http.StatusUnauthorized, http.StatusUnauthorized},
 			// v2 reads the query text, 12 bytes shorter than the body, so a
 			// smaller v1 cap, or a v2 cap more than 12 bytes smaller, fails
 			// this row. The row runs on DuckDB, because qdbd refuses a native
@@ -361,8 +370,9 @@ func TestQueryErrors(t *testing.T) {
 			{"at the cap", "Bearer " + token, "", queryBody("#sql SELECT 1" + strings.Repeat(" ", httpapi.MaxBodyBytes-len(queryBody("#sql SELECT 1")))), http.StatusOK, 0},
 			// Each invalid UTF-8 byte decodes to the 3 bytes of U+FFFD, so a
 			// body of 400 KB decodes past the cap. v2 answers 413, which v1
-			// answers as 400 without a code.
-			{"decodes past the cap", "Bearer " + token, "", `{"query":"` + strings.Repeat("\xff", 400_000) + `"}`, http.StatusBadRequest, 0},
+			// answers as 400 without a code. The bytes sit in a comment of a
+			// valid query, so without the v2 cap the row answers 200.
+			{"decodes past the cap", "Bearer " + token, "", `{"query":"#sql SELECT 1 -- ` + strings.Repeat("\xff", 400_000) + `"}`, http.StatusBadRequest, 0},
 		}
 		for _, path := range queryPaths {
 			for _, row := range rows {
