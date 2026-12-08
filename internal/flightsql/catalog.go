@@ -49,8 +49,8 @@ func infoFor(desc *flight.FlightDescriptor, schema *arrow.Schema) *flight.Flight
 }
 
 // streamBatch answers a batch as the schema and the channel a DoGet method
-// returns, one chunk per slice of at most maxMessageBytes of values, or of
-// one row that alone holds more. The
+// returns, one chunk per slice that cutForWire cuts, so that every message
+// fits clientLimitBytes unless it holds one row that alone does not. The
 // channel closes after the last chunk. The caller keeps its own reference
 // to the batch and releases it.
 func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-chan flight.StreamChunk, error) {
@@ -65,7 +65,7 @@ func streamBatch(ctx context.Context, rec arrow.RecordBatch) (*arrow.Schema, <-c
 	}()
 	// cutForWire lends each slice only until the loop body returns, so the
 	// loop retains each one for the reader.
-	for s, err := range cutForWire(func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }) {
+	for s, err := range cutForWire(only(rec)) {
 		// The one-batch source yields no error, and model.Rebatch adds
 		// none, so this branch runs only if one of them changes.
 		if err != nil {

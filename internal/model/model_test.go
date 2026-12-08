@@ -158,7 +158,7 @@ func TestRebatchSourceErrorEndsSequence(t *testing.T) {
 }
 
 // wideSchema is the schema of the batches that the tests of Rebatch under
-// WeighValueBytes build: the row number, a string that starts with the row
+// WeighBodyBits build: the row number, a string that starts with the row
 // number, and a list of strings.
 var wideSchema = arrow.NewSchema([]arrow.Field{
 	{Name: "n", Type: arrow.PrimitiveTypes.Int64},
@@ -242,31 +242,48 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// bodyBytes returns the length of the body of the IPC message that
-// carries rec, as the Flight writer of DoGet encodes it. Only the tests of
-// the package import the IPC writer, because the package itself knows no
-// wire format. The body holds the buffers with
-// their padding, without the metadata in front of them. A dictionary
-// column adds only its indices, because the writer sends the dictionary's
-// values in a message of their own. The writer pads a buffer of a sliced
-// column to 8 bytes. It sends the buffer of a column that starts at the
-// buffer's first row whole when the buffer is no longer than its used
-// length rounded up to 64 bytes. The body can therefore exceed the values
-// by up to 63 bytes per buffer.
-func bodyBytes(t interface{ Fatal(...any) }, rec arrow.RecordBatch) int64 {
+// fataler is the part of testing.T and rapid.T that the helpers below
+// use.
+type fataler interface {
+	Fatalf(format string, args ...any)
+}
+
+// messageBytes returns the lengths of the metadata and of the body of the
+// IPC message that carries rec, as the Flight writer of DoGet encodes it.
+// Only the tests of the package import the IPC writer, because the package
+// itself knows no wire format. A dictionary column adds only its indices
+// to the body, because the writer sends the dictionary's values in a
+// message of their own.
+func messageBytes(t fataler, rec arrow.RecordBatch) (meta, body int64) {
 	p, err := ipc.GetRecordBatchPayload(rec)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("payload: %v", err)
 	}
 	defer p.Release()
 	var c byteCounter
 	// WritePayload returns the length of the metadata with its continuation
 	// marker, length prefix and padding, and the counter sees the body too.
-	meta, err := p.WritePayload(&c)
+	m, err := p.WritePayload(&c)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("write: %v", err)
 	}
-	return int64(c) - int64(meta)
+	return int64(m), int64(c) - int64(m)
+}
+
+// checkWeight fails t unless w, the weight of rec in bits, bounds the IPC
+// message that carries rec: its metadata and its body fit in the bytes of
+// w plus MessageOverheadBytes. The weight must also fit in the body, so
+// that it does not overstate the rows. A column with nulls in its parent
+// but none in rec would overstate them, and no test builds one.
+func checkWeight(t fataler, rec arrow.RecordBatch, w int64) {
+	meta, body := messageBytes(t, rec)
+	bytes := (w + 7) / 8
+	if limit := bytes + MessageOverheadBytes(rec.Schema()); meta+body > limit {
+		t.Fatalf("%d rows weigh %d bits, and their message of %d bytes of metadata and %d of body exceeds %d", rec.NumRows(), w, meta, body, limit)
+	}
+	if bytes > body {
+		t.Fatalf("%d rows weigh %d bits, more than their body of %d bytes", rec.NumRows(), w, body)
+	}
 }
 
 // sum returns the total of the weights w.
@@ -278,44 +295,38 @@ func sum(w []int64) int64 {
 	return total
 }
 
-// rowWeights returns WeighValueBytes of each row of rec, in row order.
+// rowWeights returns WeighBodyBits of each row of rec, in row order.
 func rowWeights(rec arrow.RecordBatch) []int64 {
 	w := make([]int64, rec.NumRows())
 	for i := range w {
-		w[i] = WeighValueBytes(rec, i)
+		w[i] = WeighBodyBits(rec, i)
 	}
 	return w
 }
 
-// TestRebatchValueBytesSlicesRowsInOrder checks that Rebatch under
-// WeighValueBytes returns every source row once, in order, in batches
-// whose value bytes stay within max unless a batch is one row, for sliced
-// sources and an error element, without copying a row and without leaking
-// a buffer.
-func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
+// TestRebatchBodyBitsSlicesRowsInOrder checks that Rebatch under
+// WeighBodyBits returns every source row once, in order, in batches
+// whose body bits stay within max unless a batch is one row, and whose IPC
+// message fits in those bits plus MessageOverheadBytes, for sliced sources
+// and an error element, without copying a row and without leaking a
+// buffer.
+func TestRebatchBodyBitsSlicesRowsInOrder(t *testing.T) {
 	// The rows are numbered across the sources, so the values read back
 	// show the order. The test compares the weight of each batch with the
-	// body that arrow-go's IPC writer encodes for it, so the test needs no
-	// copy of the Arrow layouts of its own.
+	// message that arrow-go's IPC writer encodes for it, so the test needs
+	// no copy of the Arrow layouts of its own.
 	//
 	// 1. It draws the rows of each source batch, the offset at which each
 	//    source is sliced, max, whether an error ends the source, and how
 	//    many batches the receiver takes. A row may weigh more than max, so
 	//    the single-row case is drawn too.
 	// 2. It consumes the sequence through a checked allocator, which at each
-	//    batch holds the source's one live batch and nothing more. It
-	//    records each batch's weight, body length and row numbers while the
-	//    batch is lent.
-	// 3. It checks the bound of each batch, the weight of each batch
-	//    against its body, the order of the rows and the place of the error.
+	//    batch holds the source's one live batch and nothing more. It checks
+	//    each batch's weight against its message, and records the weight
+	//    and the row numbers, while the batch is lent.
+	// 3. It checks the bound of each batch, the order of the rows and the
+	//    place of the error.
 	// 4. After the sequence ends, the checked allocator holds no bytes.
-
-	// The body holds what WeighValueBytes leaves out: one more offset in
-	// each of the three offset buffers of a wide batch, and up to 63 bytes
-	// after each of the six buffers that hold data, as bodyBytes says. The
-	// drawn rows have no nulls, and the writer drops the bitmap of a column
-	// without nulls, so the four bitmaps add nothing.
-	const slack = 3*4 + 6*63
 	rapid.Check(t, func(t *rapid.T) {
 		// 1. draw the cells
 		row := rapid.Custom(func(t *rapid.T) wideRow {
@@ -326,9 +337,9 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 		})
 		sources := rapid.SliceOfN(rapid.SliceOfN(row, 0, 20), 1, 8).Draw(t, "sources")
 		skips := rapid.SliceOfN(rapid.IntRange(0, 5), len(sources), len(sources)).Draw(t, "slice offsets")
-		// A max of up to 2000 bytes against rows of up to about 1800 bytes
+		// A max of up to 16000 bits against rows of up to about 14400 bits
 		// makes most draws cut some batches and send some rows alone.
-		max := rapid.Int64Range(1, 2000).Draw(t, "max")
+		max := rapid.Int64Range(1, 16000).Draw(t, "max")
 		var boom error
 		if rapid.Bool().Draw(t, "error") {
 			boom = errors.New("boom")
@@ -339,7 +350,7 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 		// 2. consume the sequence
 		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 		type seen struct {
-			rows, weight, body int64
+			rows, weight int64
 		}
 		var batches []seen
 		var numbers []int64
@@ -355,7 +366,7 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 				}
 			}
 		}
-		for rec, err := range Rebatch(src, max, WeighValueBytes) {
+		for rec, err := range Rebatch(src, max, WeighBodyBits) {
 			if got != nil {
 				t.Fatalf("a batch came after the error %v", got)
 			}
@@ -366,7 +377,9 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 			if mem.CurrentAlloc() != held {
 				t.Fatalf("%d bytes held at a batch, the source holds %d", mem.CurrentAlloc(), held)
 			}
-			batches = append(batches, seen{rec.NumRows(), sum(rowWeights(rec)), bodyBytes(t, rec)})
+			w := sum(rowWeights(rec))
+			checkWeight(t, rec, w)
+			batches = append(batches, seen{rec.NumRows(), w})
 			strs := rec.Column(1).(*array.String)
 			for i, n := range rec.Column(0).(*array.Int64).Int64Values() {
 				// The string starts with the row number, so a string column
@@ -385,9 +398,6 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 		for i, b := range batches {
 			if b.weight > max && b.rows > 1 {
 				t.Fatalf("max %d: batch %d of %d rows weighs %d", max, i, b.rows, b.weight)
-			}
-			if b.weight > b.body || b.body-b.weight > slack {
-				t.Fatalf("batch %d weighs %d in a body of %d bytes", i, b.weight, b.body)
 			}
 		}
 		for i, n := range numbers {
@@ -412,11 +422,11 @@ func TestRebatchValueBytesSlicesRowsInOrder(t *testing.T) {
 	})
 }
 
-// TestRebatchValueBytesBoundaries checks the boundaries of the byte cut: a
-// batch whose weight equals max passes through as it is, a batch one byte
-// over max is cut, a slice whose weight equals max keeps its last row, and
-// a row heavier than max goes out alone.
-func TestRebatchValueBytesBoundaries(t *testing.T) {
+// TestRebatchBodyBitsBoundaries checks the boundaries of the cut by body
+// bits: a batch whose weight equals max passes through as it is, a batch
+// one bit over max is cut, a slice whose weight equals max keeps its last
+// row, and a row heavier than max goes out alone.
+func TestRebatchBodyBitsBoundaries(t *testing.T) {
 	rows := []struct {
 		name string
 		pads []int
@@ -429,7 +439,7 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 		through bool
 	}{
 		{"weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) }, []int64{3}, true},
-		{"one byte over max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) - 1 }, []int64{2, 1}, false},
+		{"one bit over max", []int{10, 10, 10}, func(w []int64) int64 { return sum(w) - 1 }, []int64{2, 1}, false},
 		{"slice weight equals max", []int{10, 10, 10}, func(w []int64) int64 { return w[0] + w[1] }, []int64{2, 1}, false},
 		{"one row heavier than max", []int{10, 1000, 10, 10}, func(w []int64) int64 { return w[1] - 1 }, []int64{1, 1, 2}, false},
 	}
@@ -445,7 +455,7 @@ func TestRebatchValueBytesBoundaries(t *testing.T) {
 			src := func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }
 			var counts []int64
 			through := false
-			for b, err := range Rebatch(src, max, WeighValueBytes) {
+			for b, err := range Rebatch(src, max, WeighBodyBits) {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -477,44 +487,64 @@ func layoutColumn(t *testing.T, mem memory.Allocator, dt arrow.DataType, n int, 
 	return arr
 }
 
-// TestWeighValueBytesTracksIPCBodyPerLayout checks, for each Arrow layout
-// that the native engine or DuckDB answers, that WeighValueBytes of a
-// sliced column weighs at most the IPC body the writer sends for it, and
-// no less than the body minus a slack for offsets and padding. A layout
-// it overstates on purpose weighs at least the body.
-func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
-	// The map column has the most buffers, eight, and two of them hold
-	// offsets. The slack allows one more offset of up to 8 bytes, the width
-	// of a large offset, per offset buffer, and the 63 bytes after each
-	// buffer that bodyBytes gives as the most the writer adds. The writer
-	// pads each buffer of a sliced column to 8 bytes, so it adds at most 7
-	// bytes there, and the slack is an upper bound.
-	const slack = 2*8 + 8*63
-	// 1000 rows make an undercount of one byte per row exceed the slack.
-	const rows, skip = 1000, 7
+// TestWeighBodyBitsBoundsIPCMessagePerLayout checks, for each Arrow layout
+// that the native engine or DuckDB answers, with and without nulls, that
+// the IPC message the writer sends for a sliced column fits in the bytes
+// of its WeighBodyBits plus MessageOverheadBytes, and that the weight does
+// not exceed the body.
+func TestWeighBodyBitsBoundsIPCMessagePerLayout(t *testing.T) {
+	// 20000 rows make an undercount of one bit per row, 2500 bytes, exceed
+	// the overhead of every schema below, so checkWeight catches it.
+	const rows, skip = 20000, 7
 	// Strings of 0 to 12 bytes make the rows differ in size, so a measure
 	// that reads the wrong rows gets a different total.
 	str := func(i int) string { return `"` + strings.Repeat("s", i%13) + `"` }
+	// orNull makes every fifth cell null, so every slice of the column
+	// carries a validity bitmap.
+	orNull := func(cell func(i int) string) func(i int) string {
+		return func(i int) string {
+			if i%5 == 4 {
+				return "null"
+			}
+			return cell(i)
+		}
+	}
+	boolean := func(i int) string { return strconv.FormatBool(i%3 == 0) }
+	// A list of 0 to 40 booleans with nulls in it has a child validity
+	// bitmap as large as its values, which a weight without validity
+	// misses.
+	boolList := func(i int) string {
+		cells := make([]string, i%41)
+		for j := range cells {
+			cells[j] = orNull(boolean)(i + j)
+		}
+		return "[" + strings.Join(cells, ",") + "]"
+	}
 	layouts := []struct {
 		name string
 		dt   arrow.DataType
 		cell func(i int) string
-		// exact is false for a layout that WeighValueBytes overstates on
-		// purpose, such as a boolean, which weighs a byte per row.
-		exact bool
 	}{
-		{"boolean", arrow.FixedWidthTypes.Boolean, func(i int) string { return strconv.FormatBool(i%3 == 0) }, false},
-		{"decimal128", &arrow.Decimal128Type{Precision: 38, Scale: 2}, func(i int) string { return `"` + strconv.Itoa(i) + `.25"` }, true},
-		{"large string", arrow.BinaryTypes.LargeString, str, true},
-		{"large list", arrow.LargeListOf(arrow.PrimitiveTypes.Int32), func(i int) string { return "[" + strings.Repeat("1,", i%5) + "2]" }, true},
-		{"fixed-size list", arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int32), func(i int) string { return "[1,2,3]" }, true},
+		{"boolean", arrow.FixedWidthTypes.Boolean, boolean},
+		{"nullable boolean", arrow.FixedWidthTypes.Boolean, orNull(boolean)},
+		{"list of nullable booleans", arrow.ListOf(arrow.FixedWidthTypes.Boolean), boolList},
+		{"nullable list of nullable booleans", arrow.ListOf(arrow.FixedWidthTypes.Boolean), orNull(boolList)},
+		{"nullable large string", arrow.BinaryTypes.LargeString, orNull(str)},
+		{"decimal128", &arrow.Decimal128Type{Precision: 38, Scale: 2}, func(i int) string { return `"` + strconv.Itoa(i) + `.25"` }},
+		{"large string", arrow.BinaryTypes.LargeString, str},
+		{"large list", arrow.LargeListOf(arrow.PrimitiveTypes.Int32), func(i int) string { return "[" + strings.Repeat("1,", i%5) + "2]" }},
+		{"fixed-size list", arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int32), func(i int) string { return "[1,2,3]" }},
 		{"map", arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int64), func(i int) string {
 			return `[{"key":` + str(i) + `,"value":` + strconv.Itoa(i) + `}]`
-		}, true},
+		}},
 		{"struct", arrow.StructOf(
 			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64},
 			arrow.Field{Name: "b", Type: arrow.BinaryTypes.String},
-		), func(i int) string { return `{"a":` + strconv.Itoa(i) + `,"b":` + str(i) + `}` }, true},
+		), func(i int) string { return `{"a":` + strconv.Itoa(i) + `,"b":` + str(i) + `}` }},
+		{"nullable struct of nullable fields", arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+			arrow.Field{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
+		), orNull(func(i int) string { return `{"a":` + orNull(strconv.Itoa)(i/5) + `,"b":` + orNull(str)(i/7) + `}` })},
 		{"sparse union", arrow.SparseUnionOf([]arrow.Field{
 			{Name: "a", Type: arrow.PrimitiveTypes.Int64},
 			{Name: "b", Type: arrow.BinaryTypes.String},
@@ -523,10 +553,10 @@ func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 				return `[0,` + strconv.Itoa(i) + `]`
 			}
 			return `[1,` + str(i) + `]`
-		}, true},
-		// The body holds only the indices, as WeighValueBytes does, so the
-		// layout is exact.
-		{"dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, str, true},
+		}},
+		// The body holds only the indices, which WeighBodyBits counts, and
+		// the dictionary's values go out in a message of their own.
+		{"dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, str},
 	}
 	for _, l := range layouts {
 		t.Run(l.name, func(t *testing.T) {
@@ -539,13 +569,8 @@ func TestWeighValueBytesTracksIPCBodyPerLayout(t *testing.T) {
 			// from the parent's first row gets other rows' sizes.
 			rec := full.NewSlice(skip, rows+skip)
 			full.Release()
-			weight, body := sum(rowWeights(rec)), bodyBytes(t, rec)
+			checkWeight(t, rec, sum(rowWeights(rec)))
 			rec.Release()
-			// An exact layout lies within the slack under the body, and a
-			// layout overstated on purpose must not fall under the body.
-			if (l.exact && (weight > body || weight < body-slack)) || (!l.exact && weight < body) {
-				t.Fatalf("%d rows weigh %d in a body of %d bytes", rows, weight, body)
-			}
 			mem.AssertSize(t, 0)
 		})
 	}

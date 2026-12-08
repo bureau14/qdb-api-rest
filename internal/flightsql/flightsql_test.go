@@ -404,13 +404,47 @@ func TestStatementWideRowsFitDefaultReceiveLimit(t *testing.T) {
 	})
 }
 
+// TestStatementNullableBooleanListsFitDefaultReceiveLimit: a Flight
+// client with gRPC's default 4 MiB receive limit reads a #sql result of
+// 1024 lists of 20480 booleans with nulls, and every list comes back with
+// its length and its nulls.
+func TestStatementNullableBooleanListsFitDefaultReceiveLimit(t *testing.T) {
+	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
+		s := newServer(t, f)
+		cl := qdbflight.Dial(t, s.srv.Addr().String())
+		ctx, err := cl.Client.AuthenticateBasicToken(s.ctx, s.user.Username, s.user.SecretKey)
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+		// The values are 2.5 MiB in one DuckDB vector, and the child
+		// validity bitmap is another 2.5 MiB, so a server that weighs the
+		// values without the bitmap sends a 5 MiB message.
+		const rows, length = 1024, 20480
+		got := qdbflight.Execute(t, cl, ctx, "#sql SELECT list_transform(range(20480), lambda x: CASE WHEN x % 7 = 0 THEN NULL ELSE x % 2 = 0 END) AS b FROM range(1024)")
+		defer got.Release()
+		if got.NumRows() != rows {
+			t.Fatalf("want %d rows, got %d", rows, got.NumRows())
+		}
+		lists := got.Column(0).(*array.List)
+		for i := range lists.Len() {
+			if start, end := lists.ValueOffsets(i); end-start != length {
+				t.Fatalf("row %d holds %d booleans, want %d", i, end-start, length)
+			}
+		}
+		// Every seventh element is null, from the first: 2926 per list.
+		if want := rows * (length/7 + 1); lists.ListValues().NullN() != want {
+			t.Fatalf("want %d null booleans, got %d", want, lists.ListValues().NullN())
+		}
+	})
+}
+
 // TestStreamBatchHoldsSlicesUntilDrained: streamBatch keeps every slice
 // alive until its channel is drained, answers every row in order, and
 // leaks nothing.
 func TestStreamBatchHoldsSlicesUntilDrained(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	b := array.NewStringBuilder(mem)
-	// Three cells of 2 MiB exceed maxMessageBytes together, so streamBatch
+	// Three cells of 2 MiB exceed clientLimitBytes together, so streamBatch
 	// cuts the batch and must retain the slices that model.Rebatch lends.
 	want := []string{strings.Repeat("a", 2<<20), strings.Repeat("b", 2<<20), strings.Repeat("c", 2<<20)}
 	b.AppendValues(want, nil)

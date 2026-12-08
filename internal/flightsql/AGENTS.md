@@ -83,12 +83,14 @@ Each rule below names the function whose comments carry its reason.
   statement's result, because the run does not describe (ADR-0018,
   Decision 12).
 - A batch on the Flight wire has at most `model.BatchSize` rows, because
-  `DoGet` passes the default batch size to `query.Run`. It also holds at
-  most `maxMessageBytes` of values, cut by `model.Rebatch` under
-  `model.WeighValueBytes`, so a client with gRPC's default 4 MiB receive
-  limit reads every message. A single row above the bound goes out alone,
-  and the client must raise its limit to read it. `maxMessageBytes` says
-  which other results still pass the limit (ADR-0018, Decision 5).
+  `DoGet` passes the default batch size to `query.Run`. `cutForWire` also
+  cuts it by `model.Rebatch` under `model.WeighBodyBits`, so a client
+  with gRPC's default 4 MiB receive limit reads every message. The bound
+  is the limit minus `framingBytes` and minus the
+  `model.MessageOverheadBytes` of the batch's schema. A single row above
+  the bound goes out alone, and the client must raise its limit to read
+  it. `wireBoundBits` says which other results still pass the limit
+  (ADR-0018, Decision 5).
 - The codes of a running query (ADR-0018, Decision 13) are `statusOf`'s,
   which the login shares: the engine's error is INVALID_ARGUMENT with
   its message, an open breaker and a full instance cap are UNAVAILABLE

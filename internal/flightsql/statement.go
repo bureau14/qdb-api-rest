@@ -132,23 +132,52 @@ func (s *Server) GetSchemaStatement(ctx context.Context, q flightsql.StatementQu
 	return &flight.SchemaResult{Schema: flight.SerializeSchema(sc, memory.DefaultAllocator)}, nil
 }
 
-// maxMessageBytes is the most value bytes the server puts in one Flight
-// message. grpc-go clients refuse a message over 4 MiB unless they raise
-// their limit, and the 1 MiB of headroom covers the IPC metadata, the
-// buffer padding and the validity bitmaps that model.WeighValueBytes does
-// not count. That overhead grows with the column count, so a result of
-// tens of thousands of columns can pass 4 MiB per message and fail on a
-// default client. No legitimate query reads that many columns, so the
-// headroom stays fixed. A dictionary column's values go out in a message
-// of their own, which the cut does not reach, so a dictionary over 4 MiB
-// also needs a client with a raised limit.
-const maxMessageBytes = 3 << 20
+// clientLimitBytes is the largest message a grpc-go client accepts unless
+// it raises its receive limit.
+const clientLimitBytes = 4 << 20
 
-// cutForWire returns the batches of b cut so that no Flight message holds
-// more than maxMessageBytes of values, except a message of one row that
-// alone holds more.
+// framingBytes is the room the cut leaves for what Flight and gRPC wrap
+// around an IPC message: the FlightData field tags and lengths and the
+// gRPC frame header, a few dozen bytes in all, because DoGet sends no
+// descriptor and no app metadata. The value is an arbitrary margin far
+// above that.
+const framingBytes = 64 << 10
+
+// wireBoundBits returns the most body bits that one Flight message of the
+// schema may carry so that the whole message fits clientLimitBytes. A
+// schema whose overhead alone fills the limit gets a bound of 1 bit, so
+// every row goes out alone and the client must raise its limit. A
+// dictionary column's values go out in a message of their own, which the
+// bound does not reach, so a dictionary over the limit also needs a client
+// with a raised limit.
+func wireBoundBits(sc *arrow.Schema) int64 {
+	room := clientLimitBytes - framingBytes - model.MessageOverheadBytes(sc)
+	return max(8*room, 1)
+}
+
+// only returns a sequence of the one batch rec, lent as the caller lends
+// it.
+func only(rec arrow.RecordBatch) model.Batches {
+	return func(yield func(arrow.RecordBatch, error) bool) { yield(rec, nil) }
+}
+
+// cutForWire returns the batches of b cut so that every Flight message
+// fits clientLimitBytes, except a message of one row that alone does not
+// fit. Each batch is cut under the bound of its own schema.
 func cutForWire(b model.Batches) model.Batches {
-	return model.Rebatch(b, maxMessageBytes, model.WeighValueBytes)
+	return func(yield func(arrow.RecordBatch, error) bool) {
+		for rec, err := range b {
+			if err != nil {
+				yield(rec, err)
+				return
+			}
+			for s, err := range model.Rebatch(only(rec), wireBoundBits(rec.Schema()), model.WeighBodyBits) {
+				if !yield(s, err) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // service is the Flight RPC service the gRPC server registers: arrow-go's
