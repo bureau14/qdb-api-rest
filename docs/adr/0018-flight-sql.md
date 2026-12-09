@@ -70,7 +70,21 @@ schema of a query it has not run (owner, 2026-10-24).
    through `model.Rebatch`. The HTTP encoders and the Flight server's
    `DoGet` therefore read batches of the same bound. `DoGet` passes
    `model.BatchSize`, because a Flight client cannot send a batch size.
-   The dispatcher is `query.Run` in `internal/query`.
+   The Flight server also cuts each batch by the size of its IPC message
+   through `model.Rebatch`, so a client with gRPC's default 4 MiB receive
+   limit reads every message. The cut weighs each row by the bits it adds
+   to the message body, validity bitmaps included, and subtracts from the
+   limit the overhead that the batch's schema adds to every message: the
+   metadata, the buffer padding and a margin for the Flight framing. A
+   wide schema therefore gets less room for rows. A single row above the
+   bound goes out alone. The values of a dictionary column go out in a
+   message of their own, which the cut does not reach. A schema whose
+   overhead alone fills the limit sends one row per message. Both cases
+   need a client with a raised limit. The owner accepted both on
+   2026-12-04, because no legitimate query reads an ENUM that large or
+   that many columns. The HTTP plane has no message limit and
+   does not cut by bytes. The dispatcher is `query.Run` in
+   `internal/query`.
 
 ### Authentication
 

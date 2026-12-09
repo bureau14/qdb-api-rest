@@ -83,7 +83,14 @@ Each rule below names the function whose comments carry its reason.
   statement's result, because the run does not describe (ADR-0018,
   Decision 12).
 - A batch on the Flight wire has at most `model.BatchSize` rows, because
-  `DoGet` passes the default batch size to `query.Run`.
+  `DoGet` passes the default batch size to `query.Run`. `cutForWire` also
+  cuts it by `model.Rebatch` under `model.WeighBodyBits`, so a client
+  with gRPC's default 4 MiB receive limit reads every message. The bound
+  is the limit minus `framingBytes` and minus the
+  `model.MessageOverheadBytes` of the batch's schema. A single row above
+  the bound goes out alone, and the client must raise its limit to read
+  it. `wireBoundBits` says which other results still pass the limit
+  (ADR-0018, Decision 5).
 - The codes of a running query (ADR-0018, Decision 13) are `statusOf`'s,
   which the login shares: the engine's error is INVALID_ARGUMENT with
   its message, an open breaker and a full instance cap are UNAVAILABLE
@@ -137,9 +144,10 @@ Each rule below names the function whose comments carry its reason.
   answered code, because nothing in the request reaches the engine as
   text. `DoGetTables` says so at the call.
 - Each catalog GetFlightInfo answers one endpoint whose ticket is the
-  command and runs nothing, and the catalog DoGets are the base
-  server's channel methods, because the results are small and the
-  router already dispatches them. `infoFor` and `oneChunk` carry it.
+  command and runs nothing, and `infoFor` builds it. The catalog DoGets
+  are the base server's channel methods, because the router already
+  dispatches them, and `streamBatch` cuts their one batch by bytes as
+  `DoGet` cuts a result.
 
 ## Tests
 
@@ -154,8 +162,11 @@ Each rule below names the function whose comments carry its reason.
   table and reads it back over Flight on both engines, on both clusters.
   It reads each table through a prepared statement too, with the
   prepare's schema equal to the stream's, and the native stream's field
-  metadata stripped. `TestStatementRows` covers the describe's refusals
-  at Execute and at Prepare.
+  metadata stripped. `TestStatementWideRowsFitDefaultReceiveLimit` reads
+  8 MiB of 4 KiB strings through a client that keeps gRPC's default 4 MiB
+  receive limit.
+  `TestStatementRows` covers the describe's refusals at Execute and at
+  Prepare.
   `TestStatementRows` is the error table, the unreachable cluster and
   the open breaker included, for a statement and for `GetTables`; its
   rows reach no secured check, so it runs on the insecure cluster.
@@ -163,3 +174,5 @@ Each rule below names the function whose comments carry its reason.
   clusters, over one table created through the fixture, and under
   include_schema deserializes a generated table's table_schema and
   compares it with the fixture's `SchemaWithMeta`.
+  `TestStreamBatchHoldsSlicesUntilDrained` drains `streamBatch` over a
+  batch of wide cells through a checked allocator, with no cluster.
