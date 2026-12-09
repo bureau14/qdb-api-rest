@@ -42,7 +42,10 @@ func eachCluster(t *testing.T, test func(t *testing.T, spec qdbtest.Cluster)) {
 	}
 }
 
-// closeCluster drains a cluster within a bounded context.
+// closeCluster drains a cluster within a bounded context. A test that
+// removes tables in t.Cleanup registers closeCluster with t.Cleanup right
+// after New. Cleanups run after defers and in reverse order, so the
+// removals then run on the open cluster.
 func closeCluster(t *testing.T, c *Cluster) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -319,7 +322,7 @@ func TestIdleUserPoolEvicted(t *testing.T) {
 func TestTables(t *testing.T) {
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
-		defer closeCluster(t, c)
+		t.Cleanup(func() { closeCluster(t, c) })
 		u := userOf(spec)
 		ctx := context.Background()
 
@@ -353,28 +356,41 @@ func TestTables(t *testing.T) {
 	})
 }
 
-// TestTableSchemas: a table created as the user with one column of every
-// type appears in TableSchemas on both clusters. Its schema holds
-// $timestamp, then its columns in the binding's Arrow types, the symtable
-// on its symbol column, and the shard size and TTL it was created with.
-// Every listed schema starts with $timestamp.
+// TestTableSchemas: on both clusters, TableSchemas answers the table its
+// predicate admits and fetches no metadata for the tables it rejects. The
+// table was created as the user with one column of every type, and its
+// schema holds $timestamp, then its columns in the binding's Arrow types,
+// the symtable on its symbol column, and the shard size and TTL it was
+// created with.
 func TestTableSchemas(t *testing.T) {
-	// Create, list, find and compare:
+	// The test creates, lists and compares in order.
 	//
-	//  1. one table with every type word, a symtable on the symbol column,
-	//     a one-hour shard, removed on cleanup;
-	//  2. TableSchemas, then the entry with the table's name;
-	//  3. the fields against a schema built here from the columns;
-	//  4. the shard size and the TTL;
-	//  5. every entry's first field.
+	// 1. It creates one table with every type word, a symtable on the
+	//    symbol column and a one-hour shard, and two tables that the
+	//    predicate rejects, all removed on cleanup.
+	// 2. It lists with a predicate that admits the first table alone and
+	//    drops the two rejected tables on its first call, so a lookup of a
+	//    rejected name fails the listing.
+	// 3. It compares the fields against a schema built here from the
+	//    columns.
+	// 4. It compares the shard size and the TTL.
 	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
 		c := New(spec.Config(t), nil)
-		defer closeCluster(t, c)
+		t.Cleanup(func() { closeCluster(t, c) })
 		u := userOf(spec)
 		ctx := context.Background()
 
-		// 1. named qdbtest_ for the sweep, as TestTables names its table
+		// 1. create the tables
+		// All are named qdbtest_ for the sweep, as TestTables names its
+		// table.
 		name := fmt.Sprintf("qdbtest_schemas_%d", time.Now().UnixNano())
+		rejected := []string{name + "_rejected_a", name + "_rejected_b"}
+		for _, r := range rejected {
+			if err := c.CreateTable(ctx, u, r, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+				t.Fatalf("create %s: %v", r, err)
+			}
+			t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, r) })
+		}
 		symtable := name + "_sym"
 		cols := []Column{
 			{Name: "b", Type: "blob"},
@@ -389,24 +405,39 @@ func TestTableSchemas(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
 
-		// 2. the listing, and the table's entry in it
-		got, err := c.TableSchemas(ctx, u)
+		// 2. list the admitted table
+		// The predicate drops both rejected tables on its first call. A
+		// listing that looked up every name could look up only the first
+		// listed name before that call, so it would look up at least one
+		// rejected table after its drop. Not found is no retryable error,
+		// so the read retry does not hide that failure.
+		dropped := false
+		got, err := c.TableSchemas(ctx, u, func(n string) bool {
+			if !dropped {
+				dropped = true
+				// The default configuration lets one user hold 8
+				// sessions, so the drop can lease a second session while
+				// the listing holds one.
+				for _, r := range rejected {
+					if err := c.RemoveTable(context.Background(), u, r); err != nil {
+						t.Errorf("drop %s: %v", r, err)
+					}
+				}
+			}
+			return n == name
+		})
 		if err != nil {
 			t.Fatalf("table schemas: %v", err)
 		}
-		var schema *arrow.Schema
-		for _, ts := range got {
-			if ts.Name == name {
-				schema = ts.Schema
-			}
+		if len(got) != 1 || got[0].Name != name {
+			t.Fatalf("want %s alone, got %d entries", name, len(got))
 		}
-		if schema == nil {
-			t.Fatalf("want %s among %d schemas", name, len(got))
-		}
+		schema := got[0].Schema
 
-		// 3. Schema.Equal compares the fields with their metadata, so the
-		//    symtable key is checked here. It ignores the schema's own
-		//    metadata, which step 4 reads.
+		// 3. compare the fields
+		// Schema.Equal compares the fields with their metadata, so the
+		// symtable key is checked here. It ignores the schema's own
+		// metadata, which the shard size and TTL checks below read.
 		fields := []arrow.Field{{Name: "$timestamp", Type: qdbapi.TsColumnTimestamp.ArrowType()}}
 		for _, col := range cols {
 			f := arrow.Field{Name: col.Name, Type: columnTypes[col.Type].ArrowType(), Nullable: true}
@@ -419,7 +450,8 @@ func TestTableSchemas(t *testing.T) {
 			t.Fatalf("schema:\n got %v\nwant %v", schema, want)
 		}
 
-		// 4. the hour in milliseconds, and no TTL
+		// 4. compare the shard size and the TTL
+		// The shard is the hour in milliseconds, and the table has no TTL.
 		md := schema.Metadata()
 		if v, ok := md.GetValue(MetaShardSize); !ok || v != "3600000" {
 			t.Fatalf("%s: got %q, %v", MetaShardSize, v, ok)
@@ -427,13 +459,52 @@ func TestTableSchemas(t *testing.T) {
 		if v, ok := md.GetValue(MetaTTL); !ok || v != "0" {
 			t.Fatalf("%s: got %q, %v", MetaTTL, v, ok)
 		}
+	})
+}
 
-		// 5. the $qdb. tables are described too, so every entry is a table
-		//    the builder shaped
-		for _, ts := range got {
-			if ts.Schema.NumFields() == 0 || ts.Schema.Field(0).Name != "$timestamp" {
-				t.Fatalf("%s: want $timestamp first, got %v", ts.Name, ts.Schema)
-			}
+// TestTableSchemasStopsWhenCancelled: on both clusters, a context that
+// ends during the listing stops TableSchemas at the next name with the
+// context's error, whether admit accepts or rejects that name.
+func TestTableSchemasStopsWhenCancelled(t *testing.T) {
+	eachCluster(t, func(t *testing.T, spec qdbtest.Cluster) {
+		c := New(spec.Config(t), nil)
+		t.Cleanup(func() { closeCluster(t, c) })
+		u := userOf(spec)
+
+		for _, admit := range []bool{true, false} {
+			t.Run(fmt.Sprintf("admit=%v", admit), func(t *testing.T) {
+				name := fmt.Sprintf("qdbtest_cancel_%d", time.Now().UnixNano())
+				if err := c.CreateTable(context.Background(), u, name, time.Hour, []Column{{Name: "i", Type: "int64"}}); err != nil {
+					t.Fatalf("create %s: %v", name, err)
+				}
+				t.Cleanup(func() { _ = c.RemoveTable(context.Background(), u, name) })
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				// The predicate ends the context when it reaches its table.
+				// An admitted table is dropped first, so its lookup would
+				// fail with not found. A rejected table may be the last
+				// name, so no later lookup would notice the cancellation.
+				// Either way, only the check after admit answers the
+				// context's error.
+				_, err := c.TableSchemas(ctx, u, func(n string) bool {
+					if n != name {
+						return false
+					}
+					cancel()
+					if admit {
+						if err := c.RemoveTable(context.Background(), u, n); err != nil {
+							t.Errorf("drop %s: %v", n, err)
+						}
+					}
+					return admit
+				})
+				// Call passes the caller's cancellation through without a
+				// retry.
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("want context.Canceled, got %v", err)
+				}
+			})
 		}
 	})
 }
