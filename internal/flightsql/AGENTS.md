@@ -122,14 +122,17 @@ Each rule below names the function whose comments carry its reason.
   the names a `#sql` query takes, so a driver's tree view and the query
   agree (owner, 2026-10-22). The constants of `catalog.go` carry it,
   the schema name checked against qdb-duck's `information_schema`.
-- GetTables answers `Cluster.Tables` under the request's table name
-  pattern, applied in Go because the server has no filtered form.
-  qdbd's own `$qdb.` tables are listed (owner, 2026-10-22). With
-  include_schema it answers `Cluster.TableSchemas`, each table's schema
-  serialized into table_schema as arrow-go's `SerializeSchema` writes
-  it, under the five-column shape `GetFlightInfoTables` promises;
-  `DoGetTables` says why the plain listing does not pay for the schemas
-  and why ignoring the flag was rejected (owner, 2026-10-23).
+- GetTables answers `Cluster.Tables`, or with include_schema
+  `Cluster.TableSchemas`, under the request's table name pattern. The
+  pattern is applied in Go, because qdbd's `show tables` has no filtered
+  form, and
+  `DoGetTables` passes it to `TableSchemas` as a predicate, so metadata is
+  fetched only for the tables that match. qdbd's own `$qdb.` tables are
+  listed (owner, 2026-10-22). Each schema is serialized into
+  table_schema as arrow-go's `SerializeSchema` writes it, under the
+  five-column shape `GetFlightInfoTables` promises. `DoGetTables` says
+  why the plain listing does not pay for the schemas and why ignoring the
+  flag was rejected (owner, 2026-10-23).
 - A failed listing goes through `statusOf` with INTERNAL as its
   answered code, because nothing in the request reaches the engine as
   text. `DoGetTables` says so at the call.
