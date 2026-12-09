@@ -59,7 +59,7 @@ func answerTags(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
 
 	// 2. The find runs before the regex compiles, because the old server
 	//    authenticated first and v1 learns the token's verdict only from v2.
-	rec := callAuthorized(ctx, v2, tokens, v2FindPath, encoding.JSONContentType, []byte(tagRootFind))
+	rec := callAuthorized(ctx, v2, tokens, http.MethodPost, v2FindPath, encoding.JSONContentType, []byte(tagRootFind))
 	if rec.Code == http.StatusUnauthorized {
 		return writeV2Failure(w, rec)
 	}
