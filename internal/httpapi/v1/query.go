@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
+	"github.com/bureau14/qdb-api-rest/internal/httpapi"
 	"github.com/bureau14/qdb-api-rest/internal/observe"
 )
 
@@ -19,19 +20,21 @@ type v1Query struct {
 	Query string `json:"query"`
 }
 
-// v2QueryPath and v2FindPath are the v2 endpoints the v1 query calls.
+// v2QueryPath, v2FindPath and v2SessionPath are the v2 endpoints the v1
+// query calls.
 const (
-	v2QueryPath = "/api/v2/query"
-	v2FindPath  = "/api/v2/find"
+	v2QueryPath   = "/api/v2/query"
+	v2FindPath    = "/api/v2/find"
+	v2SessionPath = "/api/v2/session"
 )
 
-// callV2 posts the text body to the v2 path under the token, asking for
-// the media type, and answers the recorded response.
-func callV2(ctx context.Context, v2 http.Handler, path, token, accept string, body []byte) *httptest.ResponseRecorder {
+// callV2 sends the text body to the v2 path with the method, under the
+// token, asking for the media type, and answers the recorded response.
+func callV2(ctx context.Context, v2 http.Handler, method, path, token, accept string, body []byte) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	// The inner request carries the outer context, because the v2 handler
 	// reads the logger, the cluster and the keychain from it.
-	in, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+	in, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		// Unreachable, because the method and the paths are constants.
 		rec.WriteHeader(http.StatusInternalServerError)
@@ -46,12 +49,12 @@ func callV2(ctx context.Context, v2 http.Handler, path, token, accept string, bo
 	return rec
 }
 
-// callAuthorized calls the v2 path under each token in turn and answers
-// the first response that is not 401, or the last 401.
-func callAuthorized(ctx context.Context, v2 http.Handler, tokens []string, path, accept string, body []byte) *httptest.ResponseRecorder {
+// callAuthorized calls the v2 path with the method under each token in
+// turn and answers the first response that is not 401, or the last 401.
+func callAuthorized(ctx context.Context, v2 http.Handler, tokens []string, method, path, accept string, body []byte) *httptest.ResponseRecorder {
 	var rec *httptest.ResponseRecorder
 	for _, t := range tokens {
-		rec = callV2(ctx, v2, path, t, accept, body)
+		rec = callV2(ctx, v2, method, path, t, accept, body)
 		// A 401 answers before the cluster runs anything, so the next token
 		// runs the query once.
 		if rec.Code != http.StatusUnauthorized {
@@ -76,7 +79,9 @@ func writeV2Failure(w http.ResponseWriter, rec *httptest.ResponseRecorder) int {
 	case http.StatusUnauthorized:
 		writeV1JSON(w, rec.Code, v1AuthError{Code: rec.Code, Message: problem.Detail})
 		return rec.Code
-	// The old server had no cap, so an oversized query is the caller's 400.
+	// A v2 413 means the decoded query text grew past the v2 cap, as
+	// invalid UTF-8 does, because each invalid byte decodes to the 3 bytes
+	// of U+FFFD. That is the caller's error, so v1 answers it as a v2 400.
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		writeV1JSON(w, http.StatusBadRequest, v1Error{Message: problem.Detail})
 		return http.StatusBadRequest
@@ -104,54 +109,92 @@ func readFindTables(r io.Reader) (v1Tables, error) {
 	return v1Tables{Tables: tables}, nil
 }
 
+// v1BodyError is the old server's answer to a query body it refused.
+type v1BodyError struct {
+	status int
+	body   v1AuthError
+}
+
+// readQuery reads and decodes the v1 query body. It answers the old
+// server's error for a body over the cap, an unreadable, empty or
+// undecodable body, and writes nothing.
+func readQuery(w http.ResponseWriter, r *http.Request) (v1Query, *v1BodyError) {
+	// The body is read under any Content-Type, as the v1 login reads it.
+	// The cap bounds the raw body. A query text that decodes past it meets
+	// the v2 cap, and writeV2Failure answers the v2 413 with 400
+	// {"message"}.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpapi.MaxBodyBytes))
+	// The read fails on a body over the cap as on any unreadable body.
+	// Both answer 400 with code 400, which the old server answered for a
+	// body it could not read.
+	if err != nil {
+		return v1Query{}, &v1BodyError{http.StatusBadRequest, v1AuthError{Code: http.StatusBadRequest, Message: err.Error()}}
+	}
+	// 422 with code 602 is the old server's required-body error.
+	if len(body) == 0 {
+		return v1Query{}, &v1BodyError{http.StatusUnprocessableEntity, v1AuthError{Code: 602, Message: "query in body is required"}}
+	}
+	// 400 with code 400 is the old server's parse error, and a bare string
+	// is one.
+	var q v1Query
+	if err := json.Unmarshal(body, &q); err != nil {
+		return v1Query{}, &v1BodyError{http.StatusBadRequest, v1AuthError{Code: http.StatusBadRequest, Message: err.Error()}}
+	}
+	return q, nil
+}
+
 // answerQuery runs the v1 request, writes its answer, and answers the
 // status written.
 func answerQuery(w http.ResponseWriter, r *http.Request, v2 http.Handler) int {
-	// 1. take the tokens, and answer 401 when there are none
-	// 2. read the body and decode {"query"}
-	// 3. call the v2 find for a find query, or the v2 query for Arrow
-	// 4. convert the answer into the old body, or the failure into the old shapes
+	// The handler answers in the old server's order of checks. The old
+	// server authenticated before it bound the body, so a refused token
+	// outranks a refused body.
+	//
+	// 1. We take the tokens, and answer 401 when there are none.
+	// 2. We read the body and decode {"query"}. A refused body waits for
+	//    the token's verdict, which v1 asks of the v2 session route,
+	//    because that route verifies the token and calls no cluster. A 401
+	//    there answers 401, and anything else answers the body's error.
+	// 3. We call the v2 find for a find query, or the v2 query for Arrow,
+	//    and answer a v2 failure in the old shapes.
+	// 4. We convert the answer into the old body.
 	ctx := r.Context()
 
-	// 1. The old server authenticated before it bound the body.
+	// 1. take the tokens
 	tokens := v1Tokens(r)
 	if len(tokens) == 0 {
 		writeV1JSON(w, http.StatusUnauthorized, v1AuthError{Code: http.StatusUnauthorized, Message: unauthenticated})
 		return http.StatusUnauthorized
 	}
 
-	// 2. The body is read under any Content-Type, as the v1 login reads it.
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeV1JSON(w, http.StatusBadRequest, v1AuthError{Code: http.StatusBadRequest, Message: err.Error()})
-		return http.StatusBadRequest
-	}
-	// 2. 422 with code 602 is the old server's required-body error.
-	if len(body) == 0 {
-		writeV1JSON(w, http.StatusUnprocessableEntity, v1AuthError{Code: 602, Message: "query in body is required"})
-		return http.StatusUnprocessableEntity
-	}
-	// 2. 400 with code 400 is the old server's parse error, and a bare
-	//    string is one.
-	var q v1Query
-	if err := json.Unmarshal(body, &q); err != nil {
-		writeV1JSON(w, http.StatusBadRequest, v1AuthError{Code: http.StatusBadRequest, Message: err.Error()})
-		return http.StatusBadRequest
+	// 2. read the body
+	q, refused := readQuery(w, r)
+	if refused != nil {
+		if rec := callAuthorized(ctx, v2, tokens, http.MethodGet, v2SessionPath, encoding.JSONContentType, nil); rec.Code == http.StatusUnauthorized {
+			return writeV2Failure(w, rec)
+		}
+		writeV1JSON(w, refused.status, refused.body)
+		return refused.status
 	}
 
-	// 3. The prefix is raw and case-sensitive, as the old server matched
-	//    it, so leading whitespace or FIND reaches the native engine.
+	// 3. call v2
+	// The prefix is raw and case-sensitive, as the old server matched it,
+	// so leading whitespace or FIND reaches the native engine.
 	path, accept, convert := v2QueryPath, encoding.ArrowContentType, readV1Tables
 	if strings.HasPrefix(q.Query, "find") {
 		path, accept, convert = v2FindPath, encoding.JSONContentType, readFindTables
 	}
-	rec := callAuthorized(ctx, v2, tokens, path, accept, []byte(q.Query))
+	rec := callAuthorized(ctx, v2, tokens, http.MethodPost, path, accept, []byte(q.Query))
 	if rec.Code != http.StatusOK {
 		return writeV2Failure(w, rec)
 	}
+
+	// 4. convert the answer
 	tables, err := convert(rec.Body)
 	if err != nil {
-		// 4. A type no cell writer knows is 500, as v2 answers it.
+		// convert fails on a column type readV1Tables cannot write or on a
+		// find answer it cannot decode. Both are failures of this process,
+		// which v2 also answers 500.
 		writeV1JSON(w, http.StatusInternalServerError, v1Error{Message: err.Error()})
 		return http.StatusInternalServerError
 	}
