@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # This is the Buildkite package step for qdb-api-rest.
-# .buildkite/steps/_build.yml invokes it last, so the step publishes only
+# The build step of .buildkite/pipeline.yml invokes it last, so the step publishes only
 # a binary that passed the Go tests and the e2e round trip. It packs the
 # binary that 20.build.sh built into
 #

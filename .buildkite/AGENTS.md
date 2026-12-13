@@ -1,19 +1,19 @@
 # .buildkite/ -- Conventions
 
-Scope: the Buildkite pipeline generator and step templates. The step
+Scope: the Buildkite pipeline file and its generator. The step
 scripts the pipeline invokes live in `scripts/cicd/` (see its
 `AGENTS.md`). qdb-nats-connector's pipeline is the reference for how
 all of this should feel.
 
 ## Layout
 
-- `pipeline.py` is the dynamic generator: 1 lint step, 8 per-platform
-  build, test and package steps and 1 aggregate test report. Run
-  `python3 pipeline.py check` (needs `pip install -r requirements.txt`
+- `pipeline.yml` is the pipeline: 1 lint step and 1 build, test and
+  package step with a matrix of 8 platforms. `pipeline.py` hands it to
+  the `qdb_pipeline` library, which makes one step per platform and adds
+  1 aggregate test report (`tools/README.md`, "The repository file").
+  Run `python3 pipeline.py check` (needs `pip install -r requirements.txt`
   and `BUILDKITE_BRANCH` set) after any change, and `generate` prints
   the YAML for inspection.
-- `steps/*.yml` are the step templates with `{placeholder}` vars, which
-  `pipeline.py` loads and overlays.
 - `tools/` is the `bureau14/qdb-cicd-tools` git submodule (the
   `qdb_pipeline` library). Never edit here. Improvements go upstream in
   that repo and land as a SHA bump, the same rule as
@@ -41,10 +41,10 @@ all of this should feel.
   repository has that branch, and else from the release line of the root
   build's commit, `master` or `main`. It starts a build of the dependency
   when no build has made that key yet, so a branch of this repository
-  gets the dependency's master without `pipeline.py` naming it. A pin to
-  one of a dependency's branches is a literal `git_ref` in the step
-  template, because the plan step reads pins from the committed templates
-  and refuses a ref that only `pipeline.py` writes.
+  gets the dependency's master without `pipeline.yml` naming it. A pin to
+  one of a dependency's branches is a literal `git_ref` in
+  `pipeline.yml`, because the plan step reads pins from the committed
+  YAML and refuses a ref that only the generator writes.
 - qdbd runs in CI. The build step starts it via
   `scripts/tests/setup/start-services.sh` before building, and
   `hooks/pre-exit` stops it. The e2e harness in `tests/e2e/` runs last
