@@ -8,12 +8,14 @@ all of this should feel.
 ## Layout
 
 - `pipeline.yml` is the pipeline: 1 lint step and 1 build, test and
-  package step with a matrix of 8 platforms. `pipeline.py` hands it to
-  the `qdb_pipeline` library, which makes one step per platform and adds
+  package step with a matrix of 8 platforms. The `qdb_pipeline` library
+  generates it with its `tools/pipeline.py`: one step per platform and
   1 aggregate test report (`tools/README.md`, "The repository file").
-  Run `python3 pipeline.py check` (needs `pip install -r requirements.txt`
-  and `BUILDKITE_BRANCH` set) after any change, and `generate` prints
-  the YAML for inspection.
+  From the root of the repository, run
+  `python3 .buildkite/tools/pipeline.py check` (needs
+  `pip install -r .buildkite/tools/requirements.txt` and
+  `BUILDKITE_BRANCH` set) after any change, and `generate` prints the
+  YAML for inspection.
 - `tools/` is the `bureau14/qdb-cicd-tools` git submodule (the
   `qdb_pipeline` library). Never edit here. Improvements go upstream in
   that repo and land as a SHA bump, the same rule as
@@ -21,9 +23,10 @@ all of this should feel.
 
 ## Facts
 
-- The web pipeline's entrypoint is `python3 pipeline.py [generate|check]`
-  with this directory's `requirements.txt`, the same convention as
-  `master`. Keep it, so no branch needs a web-side pipeline change.
+- The web pipeline's first step runs a commit's own
+  `.buildkite/pipeline.py` when it has one, as the pin branches do, and
+  `.buildkite/tools/pipeline.py` otherwise. So no branch needs a web-side
+  pipeline change.
 - The platform matrix mirrors quasardb's pipeline name for name, and
   qdb-duck uploads under the same platform slugs, so every step
   downloads both dependencies under its own variant: from
