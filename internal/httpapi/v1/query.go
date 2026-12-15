@@ -29,14 +29,13 @@ const (
 )
 
 // callV2 sends the text body to the v2 path with the method, under the
-// token, asking for the media type, and answers the recorded response. A
-// v2 handler that aborts its response answers as a recorded 500 without a
-// body.
+// token, asking for the media type, and answers the recorded response.
+// When the v2 handler aborts its response, callV2 returns a recorded 500
+// without a body.
 func callV2(ctx context.Context, v2 http.Handler, method, path, token, accept string, body []byte) (rec *httptest.ResponseRecorder) {
-	// The v2 query aborts with http.ErrAbortHandler when its stream fails
-	// after the first byte. v1 has written nothing to its own client yet,
-	// so it answers the abort as a 500, which writeV2Failure turns into
-	// 500 {"message"}.
+	// A v2 stream that fails after its first byte aborts with
+	// http.ErrAbortHandler. v1 has written nothing to its client yet, so it
+	// answers a 500, which writeV2Failure writes as {"message"}.
 	defer func() {
 		v := recover()
 		if v == nil {
