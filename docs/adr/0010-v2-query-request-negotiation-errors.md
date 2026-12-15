@@ -62,7 +62,7 @@ so a change after release is a protocol change.
    complete. An HTTP/1.0 response has no chunks, so its client notices
    the abort only when the cut body does not parse, as a JSON array
    without its end or a compressed body without its trailer does. The
-   server logs the failure. It is not a status.
+   server logs the failure, and no status reports it.
 
 ### Errors
 
