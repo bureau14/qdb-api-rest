@@ -146,7 +146,7 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   and runs `EncodeStream` through the byte counter, and the session is
   held until the client has read. The sink's error is kept apart from
   the call's, and `endStream` adds the totals and ends a failed stream
-  for both handlers. With zero bytes out it is 500. After the first byte the
+  for both handlers. A stream that fails with zero bytes out answers 500. After the first byte the
   handler logs one warning line and aborts the connection with
   `http.ErrAbortHandler`, and the sink still returns the
   error, so the breaker hears of a fetch that found the cluster gone. A
