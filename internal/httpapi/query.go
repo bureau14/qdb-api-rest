@@ -143,7 +143,10 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 // failure to the caller. After the first byte of a failed stream it
 // aborts the connection, so it does not return then.
 func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format, written, rows int64, err error) bool {
-	// The totals come first, because the abort does not return.
+	// endStream records the totals before it looks at the error, because
+	// the abort does not return. The case of a caller that left comes
+	// before the two byte cases.
+
 	m := observe.MetricsFrom(ctx)
 	m.AddBytes(observe.PlaneHTTP, format, written)
 	m.AddRows(observe.PlaneHTTP, format, observe.DirectionOut, rows)
@@ -151,7 +154,8 @@ func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format
 	case err == nil:
 		return true
 	// The caller's connection is gone, so nothing reaches it whatever was
-	// written, and the line is at debug.
+	// written, and a caller that left mid-stream gets a debug line and no
+	// abort.
 	case ctx.Err() != nil:
 		observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", written), observe.Err(err))
 	// No byte has gone out, so the status can still say that the server
@@ -186,10 +190,8 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	// 2. It runs the query through query.Run with the batch size, and the
 	//    encoder streams inside the sink through counters of bytes and rows
 	//    that feed the metrics.
-	// 3. endStream adds the bytes and rows to the totals of the format and
-	//    ends a failed stream, with a 500 while no byte has gone out, which
-	//    is where a column type no encoder writes lands, and after the
-	//    first byte by aborting the connection.
+	// 3. It records the stream's totals and ends a failed stream, before
+	//    any byte with a 500 and after it with an abort.
 	// 4. A run failure arrives before any byte, because query.Run fails
 	//    after the sink has run only with the sink's own error. An engine
 	//    error is the caller's 400, and writeClusterError maps the rest.
