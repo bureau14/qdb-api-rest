@@ -57,8 +57,11 @@ so a change after release is a protocol change.
    before its first batch, so every engine error is known up front. The
    JSON body is a top-level array of results, one per batch of at most
    the request's batch size, for either engine (owner, 2026-10-19). A
-   failure in the middle of the stream
-   cuts the stream and is logged. It is not a status.
+   failure in the middle of the stream aborts the connection, so an
+   HTTP/1.1 or HTTP/2 client never reads the truncated body as
+   complete. An HTTP/1.0 response has no chunks, so its client notices
+   the abort only in a JSON body or a compressed body. The server logs
+   the failure as a warning. It is not a status.
 
 ### Errors
 

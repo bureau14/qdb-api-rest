@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,4 +76,39 @@ func TestRecorderPreservesFlush(t *testing.T) {
 			t.Errorf("flush through recorder: %v", err)
 		}
 	}, "")
+}
+
+// TestAbortedResponseBreaksReadAndKeepsAccessLine checks what a client
+// and the access log see of a response that endStream aborts after its
+// first byte.
+func TestAbortedResponseBreaksReadAndKeepsAccessLine(t *testing.T) {
+	// A payload larger than net/http's 2048-byte response buffer puts the
+	// status line on the wire, so the client's failure comes from the body.
+	payload := bytes.Repeat([]byte("x"), 1<<16)
+	h := WithRequestLogging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+		endStream(r.Context(), w, observe.FormatJSON, int64(len(payload)), 0, errors.New("stream failed"))
+	}))
+	srv := httptest.NewUnstartedServer(h)
+	// The base context carries the logger and the metrics, because
+	// WithRequestLogging and endStream read them from the request context.
+	var buf bytes.Buffer
+	ctx := observe.WithLogger(observeContext(), slog.New(slog.NewJSONHandler(&buf, nil)))
+	srv.Config.BaseContext = func(net.Listener) context.Context { return ctx }
+	srv.Start()
+
+	resp, err := http.Get(srv.URL)
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Error("the client read the aborted response as complete")
+	}
+	// Close waits for the handler to end, so the access line is in the
+	// buffer before the test reads it.
+	srv.Close()
+	if !strings.Contains(buf.String(), `"msg":"request"`) {
+		t.Errorf("no access line for the aborted request: %s", buf.String())
+	}
 }

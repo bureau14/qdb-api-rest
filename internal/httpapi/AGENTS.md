@@ -147,7 +147,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   held until the client has read. The sink's error is kept apart from
   the call's, and `endStream` adds the totals and ends a failed stream
   for both handlers. With zero bytes out it is 500. After the first byte the
-  stream is cut with one warning line, and the sink still returns the
+  handler logs one warning line and aborts the connection with
+  `http.ErrAbortHandler`, and the sink still returns the
   error, so the breaker hears of a fetch that found the cluster gone. A
   read is never retried. An empty table answers its schema in every
   format.
@@ -189,7 +190,7 @@ This file, Handlers, holds the table reader's. The v1 routes live in
 - There is no flushing writer, because the encoder's own buffer and
   `net/http`'s chunking already stream. The handler wraps the response
   in a byte counter only, so an encode error with zero bytes out is a
-  problem response and one with bytes out is a log line. The counter
+  problem response and one with bytes out aborts the connection. The counter
   also records the time to the first byte, and the handler adds its
   count to the format's byte total when the stream ends. The query and
   table-read sinks wrap their batches in `query.CountRows`, and the
@@ -314,4 +315,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   reach qdbd would need a classification of every row that nothing
   checks. The
   login verdicts, the bearer edge, the codings and the DuckDB instance cap keep their own tests, because they need the secure cluster, a fixed clock, a decompressor or a cluster of their own limit.
+  The abort of a failed stream has its own test,
+  `TestAbortedResponseBreaksReadAndKeepsAccessLine`, which runs over an
+  `httptest.Server`, because only a real connection shows what a client
+  sees of the abort (owner, 2026-12-15).
 - The bearer edge is pinned with a fixed clock passed to `auth.New`.

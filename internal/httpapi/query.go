@@ -140,8 +140,10 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 // endStream adds a stream's bytes and rows to the totals of its format and
 // ends the response when the stream failed. A false result means the
 // response has been ended, and a true result leaves the answer to a call
-// failure to the caller.
+// failure to the caller. After the first byte of a failed stream it
+// aborts the connection, so it does not return then.
 func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format, written, rows int64, err error) bool {
+	// The totals come first, because the abort does not return.
 	m := observe.MetricsFrom(ctx)
 	m.AddBytes(observe.PlaneHTTP, format, written)
 	m.AddRows(observe.PlaneHTTP, format, observe.DirectionOut, rows)
@@ -157,7 +159,13 @@ func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format
 	case written == 0:
 		writeProblem(w, http.StatusInternalServerError, err.Error())
 	default:
-		observe.Logger(ctx).WarnContext(ctx, "response cut mid-stream", slog.Int64("bytes", written), observe.Err(err))
+		observe.Logger(ctx).WarnContext(ctx, "response aborted mid-stream", slog.Int64("bytes", written), observe.Err(err))
+		// The status line may already be out, so only a broken connection
+		// tells the client that the body is incomplete.
+		// net/http closes an HTTP/1.1 connection without flushing what it
+		// buffers, or resets an HTTP/2 stream, and logs no stack trace for
+		// this value.
+		panic(http.ErrAbortHandler)
 	}
 	return false
 }
@@ -180,7 +188,8 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	//    that feed the metrics.
 	// 3. endStream adds the bytes and rows to the totals of the format and
 	//    ends a failed stream, with a 500 while no byte has gone out, which
-	//    is where a column type no encoder writes lands.
+	//    is where a column type no encoder writes lands, and after the
+	//    first byte by aborting the connection.
 	// 4. A run failure arrives before any byte. An engine error is the
 	//    caller's 400, and writeClusterError maps the rest.
 
