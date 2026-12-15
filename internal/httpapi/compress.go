@@ -124,11 +124,9 @@ func WithCompression(next http.Handler) http.Handler {
 		}
 		cw := &compressingWriter{ResponseWriter: w, coding: c}
 		next.ServeHTTP(cw, r)
-		// Close runs only when the handler returns, so a handler that
-		// panics, such as one that aborts its response, leaves the stream
-		// without its trailer, and no client decodes the truncated body as
-		// complete. A deferred Close would write the trailer during the
-		// panic.
+		// Close runs only when the handler returns, so a handler that panics,
+		// as an aborted response does, leaves the stream without its trailer.
+		// A deferred Close would write the trailer during the panic.
 		// A close error has no one left to tell, because the status is on
 		// the wire.
 		_ = cw.Close()
