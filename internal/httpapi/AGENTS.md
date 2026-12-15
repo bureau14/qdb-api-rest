@@ -221,7 +221,10 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   `/debug/pprof/` stay outside both: the exposition compresses through
   the client's own writer when a scraper asks, and the profiler's
   answers are the stdlib's. The login and the refresh are compressed
-  but unauthenticated.
+  but unauthenticated. `WithRequestLogging` and `withRequestMetrics`
+  record in a defer, so a request whose handler aborts its response
+  still gets its access line and its duration sample, under the status
+  the handler wrote (owner, 2026-12-15).
 - Readiness reads nothing of the serving lifecycle. The drain closes
   the listeners before anything else (`cmd/qdb_rest/AGENTS.md`), so a
   prober's next connection is refused (ADR-0004, rule 2).
@@ -236,7 +239,7 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   panics ends without its trailer. The level is the fastest,
   there is one compressor per response, and there is no knob. The
   handler's `countingWriter` counts bytes into the compressor, and the
-  access line counts bytes on the wire. The request side is
+  access line counts the compressed bytes. The request side is
   `newDecompressor`, the inverse of `newCompressor`, with zstd at
   concurrency one so a request spawns no goroutines.
 - The edge enriches and handlers do not. `WithRequestLogging` tags the
