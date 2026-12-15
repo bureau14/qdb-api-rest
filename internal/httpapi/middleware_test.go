@@ -98,17 +98,26 @@ func TestAbortedResponseBreaksReadAndKeepsAccessLine(t *testing.T) {
 	srv.Start()
 
 	resp, err := http.Get(srv.URL)
-	if err == nil {
-		_, err = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("the status line did not reach the client: %v", err)
 	}
-	if err == nil {
+	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Error("the client read the aborted response as complete")
 	}
+	_ = resp.Body.Close()
 	// Close waits for the handler to end, so the access line is in the
 	// buffer before the test reads it.
 	srv.Close()
-	if !strings.Contains(buf.String(), `"msg":"request"`) {
-		t.Errorf("no access line for the aborted request: %s", buf.String())
+	var access map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var rec map[string]any
+		if json.Unmarshal(line, &rec) == nil && rec["msg"] == "request" {
+			access = rec
+		}
+	}
+	// The handler wrote no status, so the line carries net/http's implicit
+	// 200, which the status line on the wire also said.
+	if access == nil || access["status"] != float64(http.StatusOK) {
+		t.Errorf("access line of the aborted request: %v", access)
 	}
 }
