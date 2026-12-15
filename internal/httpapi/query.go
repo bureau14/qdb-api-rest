@@ -144,8 +144,9 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 // aborts the connection, so it does not return then.
 func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format, written, rows int64, err error) bool {
 	// endStream records the totals before it looks at the error, because
-	// the abort does not return. The case of a caller that left comes
-	// before the two byte cases.
+	// the abort does not return. The byte count decides before the
+	// caller's context does, because a client whose context ended may
+	// still be reading.
 
 	m := observe.MetricsFrom(ctx)
 	m.AddBytes(observe.PlaneHTTP, format, written)
@@ -153,17 +154,23 @@ func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format
 	switch {
 	case err == nil:
 		return true
-	// The caller's connection is gone, so nothing reaches it whatever was
-	// written, and a caller that left mid-stream gets a debug line and no
-	// abort.
-	case ctx.Err() != nil:
+	// The caller's context ended before any byte went out, so nothing is
+	// written and the line is at debug.
+	case written == 0 && ctx.Err() != nil:
 		observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", written), observe.Err(err))
 	// No byte has gone out, so the status can still say that the server
 	// failed, as for a column type that no encoder writes.
 	case written == 0:
 		writeProblem(w, http.StatusInternalServerError, err.Error())
 	default:
-		observe.Logger(ctx).WarnContext(ctx, "response aborted mid-stream", slog.Int64("bytes", written), observe.Err(err))
+		// An HTTP/1.1 client that half-closes its connection cancels the
+		// context and can still read the body, so a stream that the
+		// caller's context ended aborts as well, with a debug line.
+		if ctx.Err() != nil {
+			observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", written), observe.Err(err))
+		} else {
+			observe.Logger(ctx).WarnContext(ctx, "response aborted mid-stream", slog.Int64("bytes", written), observe.Err(err))
+		}
 		// The status line may already be out, so only a broken connection
 		// tells the client that the body is incomplete.
 		// net/http closes an HTTP/1.1 connection without the response's
