@@ -144,11 +144,11 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   range, an unknown column, a filter value that does not parse and a
   filter that qdbd refuses are 400. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
-  held until the client has read. The sink's error is kept apart from
-  the call's, and `endStream` adds the totals and ends a failed stream
-  for both handlers. A stream that fails with zero bytes out answers 500. After the first byte the
-  handler logs one warning line and aborts the connection with
-  `http.ErrAbortHandler`, and the sink still returns the
+  held until the client has read. The sink keeps its error apart from
+  the call's error. `endStream`, which the query endpoint also calls,
+  adds the totals and ends a failed stream. With zero bytes out it
+  answers 500. After the first byte it logs one warning line and aborts
+  the connection with `http.ErrAbortHandler`. The sink also returns its
   error, so the breaker hears of a fetch that found the cluster gone. A
   read is never retried. An empty table answers its schema in every
   format.
@@ -189,8 +189,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   gzip reader's open.
 - There is no flushing writer, because the encoder's own buffer and
   `net/http`'s chunking already stream. The handler wraps the response
-  in a byte counter only, so an encode error with zero bytes out is a
-  problem response and one with bytes out aborts the connection. The counter
+  in a byte counter only, so `endStream` knows whether a byte has gone
+  out. The counter
   also records the time to the first byte, and the handler adds its
   count to the format's byte total when the stream ends. The query and
   table-read sinks wrap their batches in `query.CountRows`, and the
