@@ -147,7 +147,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   held until the client has read. The sink keeps its error apart from
   the call's error. `endStream`, which the query endpoint also calls,
   adds the totals and ends a failed stream. With zero bytes out it
-  answers 500. After the first byte it logs one warning line and aborts
+  answers 500. After the first byte it logs one warning line, or a debug
+  line when the caller's context ended, and aborts
   the connection with `http.ErrAbortHandler`. The sink also returns its
   error, so the breaker hears of a fetch that found the cluster gone. A
   read is never retried. An empty table answers its schema in every
