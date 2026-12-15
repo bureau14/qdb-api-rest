@@ -190,8 +190,9 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	//    ends a failed stream, with a 500 while no byte has gone out, which
 	//    is where a column type no encoder writes lands, and after the
 	//    first byte by aborting the connection.
-	// 4. A run failure arrives before any byte. An engine error is the
-	//    caller's 400, and writeClusterError maps the rest.
+	// 4. A run failure arrives before any byte, because query.Run fails
+	//    after the sink has run only with the sink's own error. An engine
+	//    error is the caller's 400, and writeClusterError maps the rest.
 
 	// 1. the request
 	// A non-text body gets a clear 415 instead of an engine's parse error.
