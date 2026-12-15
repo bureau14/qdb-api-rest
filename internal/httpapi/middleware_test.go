@@ -115,8 +115,8 @@ func TestAbortedResponseBreaksReadAndKeepsAccessLine(t *testing.T) {
 			access = rec
 		}
 	}
-	// The handler wrote no status, so the line carries net/http's implicit
-	// 200, which the status line on the wire also said.
+	// The handler wrote no status, so the line carries the 200 that
+	// responseRecorder starts at, which is also the status net/http sent.
 	if access == nil || access["status"] != float64(http.StatusOK) {
 		t.Errorf("access line of the aborted request: %v", access)
 	}
