@@ -78,9 +78,8 @@ func WithRequestLogging(next http.Handler) http.Handler {
 		w.Header().Set(requestIDHeader, id)
 		ctx := observe.WithPlane(observe.WithAttrs(r.Context(), observe.KeyRequestID, id), observe.PlaneHTTP)
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
-		// Go runs the deferred call also while the abort's panic unwinds,
-		// and the panic then goes on to net/http, so an aborted response
-		// gets its line under the status the handler wrote.
+		// The line is written in a defer, so an aborted response also gets
+		// its line, under the status the handler wrote.
 		defer func() {
 			observe.Logger(ctx).InfoContext(ctx, "request",
 				"method", r.Method, "path", r.URL.Path,
