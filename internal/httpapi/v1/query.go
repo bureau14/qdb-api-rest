@@ -29,9 +29,27 @@ const (
 )
 
 // callV2 sends the text body to the v2 path with the method, under the
-// token, asking for the media type, and answers the recorded response.
-func callV2(ctx context.Context, v2 http.Handler, method, path, token, accept string, body []byte) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
+// token, asking for the media type, and answers the recorded response. A
+// v2 handler that aborts its response answers as a recorded 500 without a
+// body.
+func callV2(ctx context.Context, v2 http.Handler, method, path, token, accept string, body []byte) (rec *httptest.ResponseRecorder) {
+	// The v2 query aborts with http.ErrAbortHandler when its stream fails
+	// after the first byte. v1 has written nothing to its own client yet,
+	// so it answers the abort as a 500, which writeV2Failure turns into
+	// 500 {"message"}.
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		// Any other panic is a defect, and net/http logs it.
+		if v != http.ErrAbortHandler {
+			panic(v)
+		}
+		rec = httptest.NewRecorder()
+		rec.WriteHeader(http.StatusInternalServerError)
+	}()
+	rec = httptest.NewRecorder()
 	// The inner request carries the outer context, because the v2 handler
 	// reads the logger, the cluster and the keychain from it.
 	in, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))

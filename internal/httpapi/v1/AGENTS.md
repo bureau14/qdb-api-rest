@@ -62,7 +62,10 @@ and the v2 handlers these routes call are in `internal/httpapi/AGENTS.md`.
   example named the table `tags` and the column `tag`, and the old
   handler wrote neither, so the handler is followed.
 - A v2 401 is 401 `{"code","message"}`, a 400 or 413 is 400
-  `{"message"}`, and anything else is 500 `{"message"}`. A 503 is 500
+  `{"message"}`, and anything else is 500 `{"message"}`. A v2 query
+  that aborts its response after the first byte is 500 `{"message"}`
+  too, because v1 has written nothing to its own client yet (owner,
+  2026-12-15). A 503 is 500
   too, because the old server answered 500 when it could not lease a
   session (owner, 2026-11-06). v1 caps the raw body at the v2 cap, so a
   v2 413 comes only from a query text that grows past the cap when
