@@ -108,7 +108,7 @@ func TestCompressionHeldStatus(t *testing.T) {
 func TestCompressionAbortWritesNoTrailer(t *testing.T) {
 	// A megabyte of seeded random bytes makes both encoders write whole
 	// blocks before the panic. A zstd encoder holds back a smaller input,
-	// and an empty body reads as a valid empty stream.
+	// and the zstd decoder reads an empty body as a valid empty stream.
 	payload := make([]byte, 1<<20)
 	_, _ = rand.NewChaCha8([32]byte{}).Read(payload)
 	abort := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
