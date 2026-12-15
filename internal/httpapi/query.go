@@ -162,9 +162,9 @@ func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format
 		observe.Logger(ctx).WarnContext(ctx, "response aborted mid-stream", slog.Int64("bytes", written), observe.Err(err))
 		// The status line may already be out, so only a broken connection
 		// tells the client that the body is incomplete.
-		// net/http closes an HTTP/1.1 connection without flushing what it
-		// buffers, or resets an HTTP/2 stream, and logs no stack trace for
-		// this value.
+		// net/http closes an HTTP/1.1 connection without the response's
+		// unflushed bytes and its last chunk, or resets an HTTP/2 stream,
+		// and logs no stack trace for this value.
 		panic(http.ErrAbortHandler)
 	}
 	return false
