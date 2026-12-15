@@ -231,7 +231,9 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   client's order, the first of `gzip`, `zstd` and `identity` wins, and
   `q` is not read. The writer holds the status back until the first body
   byte, then labels and compresses, so a bodiless status goes out bare
-  and a problem body compresses like a result. The level is the fastest,
+  and a problem body compresses like a result. The writer closes its
+  compressor only when the handler returns, so a response whose handler
+  panics ends without its trailer. The level is the fastest,
   there is one compressor per response, and there is no knob. The
   handler's `countingWriter` counts bytes into the compressor, and the
   access line counts bytes on the wire. The request side is
