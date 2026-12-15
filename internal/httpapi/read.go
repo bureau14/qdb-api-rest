@@ -140,9 +140,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	// 2. It reads the table through query.Stream, which bounds the batches
 	//    at the batch size, and the encoder streams them inside the sink
 	//    through counters of bytes and rows that feed the metrics.
-	// 3. endStream adds the bytes and rows to the totals of the format and
-	//    ends a failed stream, with a 500 while no byte has gone out, and
-	//    after the first byte by aborting the connection.
+	// 3. It records the stream's totals and ends a failed stream, before
+	//    any byte with a 500 and after it with an abort.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
 	//    ADR-0010. writeClusterError classifies neither a filter value that
