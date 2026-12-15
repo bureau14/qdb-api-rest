@@ -60,8 +60,9 @@ so a change after release is a protocol change.
    failure in the middle of the stream aborts the connection, so an
    HTTP/1.1 or HTTP/2 client never reads the truncated body as
    complete. An HTTP/1.0 response has no chunks, so its client notices
-   the abort only in a JSON body or a compressed body. The server logs
-   the failure as a warning. It is not a status.
+   the abort only when the cut body does not parse, as a JSON array
+   without its end or a compressed body without its trailer does. The
+   server logs the failure. It is not a status.
 
 ### Errors
 
