@@ -68,9 +68,9 @@ func (rec *responseRecorder) Unwrap() http.ResponseWriter {
 
 // WithRequestLogging puts the request id on the request context and on
 // the response, tags the context with the HTTP plane, and logs one access
-// line when the handler ends, also when it aborts its response, so log
-// lines join on the id. The entry point wraps the composed router in it
-// once.
+// line when the handler ends, also when it aborts its response, so the
+// log lines of one request can be joined on the id. The entry point wraps
+// the composed router in it once.
 func WithRequestLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -78,9 +78,9 @@ func WithRequestLogging(next http.Handler) http.Handler {
 		w.Header().Set(requestIDHeader, id)
 		ctx := observe.WithPlane(observe.WithAttrs(r.Context(), observe.KeyRequestID, id), observe.PlaneHTTP)
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
-		// The deferred line runs while a panic unwinds and lets it go on, so
-		// an aborted response gets its line under the status the handler
-		// wrote.
+		// Go runs the deferred call also while the abort's panic unwinds,
+		// and the panic then goes on to net/http, so an aborted response
+		// gets its line under the status the handler wrote.
 		defer func() {
 			observe.Logger(ctx).InfoContext(ctx, "request",
 				"method", r.Method, "path", r.URL.Path,
