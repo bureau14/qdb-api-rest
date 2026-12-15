@@ -137,6 +137,31 @@ func writeClusterError(ctx context.Context, w http.ResponseWriter, err error, an
 	}
 }
 
+// endStream adds a stream's bytes and rows to the totals of its format and
+// ends the response when the stream failed. A false result means the
+// response has been ended, and a true result leaves the answer to a call
+// failure to the caller.
+func endStream(ctx context.Context, w http.ResponseWriter, format observe.Format, written, rows int64, err error) bool {
+	m := observe.MetricsFrom(ctx)
+	m.AddBytes(observe.PlaneHTTP, format, written)
+	m.AddRows(observe.PlaneHTTP, format, observe.DirectionOut, rows)
+	switch {
+	case err == nil:
+		return true
+	// The caller's connection is gone, so nothing reaches it whatever was
+	// written, and the line is at debug.
+	case ctx.Err() != nil:
+		observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", written), observe.Err(err))
+	// No byte has gone out, so the status can still say that the server
+	// failed, as for a column type that no encoder writes.
+	case written == 0:
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+	default:
+		observe.Logger(ctx).WarnContext(ctx, "response cut mid-stream", slog.Int64("bytes", written), observe.Err(err))
+	}
+	return false
+}
+
 // handleQuery runs the body through query.Run as the bearer's user and
 // streams the result in the negotiated format, in batches of at most the
 // request's batch size. A #sql body runs on DuckDB, and any other body
@@ -153,9 +178,9 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 	// 2. It runs the query through query.Run with the batch size, and the
 	//    encoder streams inside the sink through counters of bytes and rows
 	//    that feed the metrics.
-	// 3. A stream failure is 500 while no byte has gone out, which is where
-	//    a column type no encoder writes lands. After the first byte the
-	//    stream is cut and the failure is only logged.
+	// 3. endStream adds the bytes and rows to the totals of the format and
+	//    ends a failed stream, with a 500 while no byte has gone out, which
+	//    is where a column type no encoder writes lands.
 	// 4. A run failure arrives before any byte. An engine error is the
 	//    caller's 400, and writeClusterError maps the rest.
 
@@ -189,25 +214,17 @@ func handleQuery(w http.ResponseWriter, r *http.Request) {
 		streamErr = enc.EncodeStream(ctx, cw, query.CountRows(batches, &rows))
 		return streamErr
 	})
-	m := observe.MetricsFrom(ctx)
-	m.AddBytes(observe.PlaneHTTP, formatOf(enc.ContentType()), cw.n)
-	m.AddRows(observe.PlaneHTTP, formatOf(enc.ContentType()), observe.DirectionOut, rows)
-	switch {
-	// 3. the stream failed
-	case streamErr != nil:
-		switch {
-		case ctx.Err() != nil:
-			observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", cw.n), observe.Err(streamErr))
-		case cw.n == 0:
-			writeProblem(w, http.StatusInternalServerError, streamErr.Error())
-		default:
-			observe.Logger(ctx).WarnContext(ctx, "response cut mid-stream", slog.Int64("bytes", cw.n), observe.Err(streamErr))
-		}
+	// 3. the stream's end
+	// A failed stream fails the call with the same error, so the call
+	// failure is answered only when the stream did not fail.
+	if !endStream(ctx, w, formatOf(enc.ContentType()), cw.n, rows, streamErr) {
+		return
+	}
 	// 4. the run failed
 	// writeClusterError maps the instance cap, a refused credential, an
 	// open breaker and an unreachable cluster, and any other engine error
 	// is 400.
-	case err != nil:
+	if err != nil {
 		writeClusterError(ctx, w, err, http.StatusBadRequest)
 	}
 }

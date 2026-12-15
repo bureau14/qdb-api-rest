@@ -145,7 +145,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   filter that qdbd refuses are 400. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
   held until the client has read. The sink's error is kept apart from
-  the call's. With zero bytes out it is 500. After the first byte the
+  the call's, and `endStream` adds the totals and ends a failed stream
+  for both handlers. With zero bytes out it is 500. After the first byte the
   stream is cut with one warning line, and the sink still returns the
   error, so the breaker hears of a fetch that found the cluster gone. A
   read is never retried. An empty table answers its schema in every
