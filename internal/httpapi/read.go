@@ -140,8 +140,8 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 	// 2. It reads the table through query.Stream, which bounds the batches
 	//    at the batch size, and the encoder streams them inside the sink
 	//    through counters of bytes and rows that feed the metrics.
-	// 3. A stream failure is 500 while no byte has gone out. After the
-	//    first byte the stream is cut and the failure is only logged.
+	// 3. It records the stream's totals and ends a failed stream, before
+	//    any byte with a 500 and after it with an abort.
 	// 4. A call failure arrives before the sink runs. An unknown table is
 	//    404, and writeClusterError answers the rest by the table in
 	//    ADR-0010. writeClusterError classifies neither a filter value that
@@ -179,21 +179,14 @@ func handleReadTable(w http.ResponseWriter, r *http.Request) {
 		// and the pool hear of a fetch that found the cluster gone.
 		return streamErr
 	}, readAttrs(name, o)...)
-	m := observe.MetricsFrom(ctx)
-	m.AddBytes(observe.PlaneHTTP, formatOf(enc.ContentType()), cw.n)
-	m.AddRows(observe.PlaneHTTP, formatOf(enc.ContentType()), observe.DirectionOut, rows)
-	switch {
-	// 3. the stream failed
-	case streamErr != nil:
-		switch {
-		case ctx.Err() != nil:
-			observe.Logger(ctx).DebugContext(ctx, "response abandoned by the caller", slog.Int64("bytes", cw.n), observe.Err(streamErr))
-		case cw.n == 0:
-			writeProblem(w, http.StatusInternalServerError, streamErr.Error())
-		default:
-			observe.Logger(ctx).WarnContext(ctx, "response cut mid-stream", slog.Int64("bytes", cw.n), observe.Err(streamErr))
-		}
+	// 3. the stream's end
+	// A failed stream fails the call with the same error, so the call
+	// failure is answered only when the stream did not fail.
+	if !endStream(ctx, w, formatOf(enc.ContentType()), cw.n, rows, streamErr) {
+		return
+	}
 	// 4. the call failed
+	switch {
 	case qdb.IsTableNotFound(err):
 		writeProblem(w, http.StatusNotFound, err.Error())
 	case err != nil:

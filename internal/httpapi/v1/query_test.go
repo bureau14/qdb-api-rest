@@ -418,6 +418,21 @@ func TestQueryUnreachable(t *testing.T) {
 	}
 }
 
+// TestAbortedV2QueryIs500 checks that a v2 query that aborts after its
+// first byte reaches the v1 client as 500 {"message"}.
+func TestAbortedV2QueryIs500(t *testing.T) {
+	// The stand-in replaces the v2 router, because only a cluster that
+	// fails mid-stream makes the real query abort after its first byte.
+	aborting := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("["))
+		panic(http.ErrAbortHandler)
+	})
+	rec := callV2(context.Background(), aborting, http.MethodPost, v2QueryPath, "token", "application/json", nil)
+	resp := httptest.NewRecorder()
+	writeV2Failure(resp, rec)
+	errorShape(t, "aborted", resp, http.StatusInternalServerError, 0)
+}
+
 // TestQuerySQL: on both clusters, one #sql row of every DuckDB scalar
 // answers each column under its word, the old word for the old five types
 // and the Arrow name for the rest, and each cell as the v2 JSON writes it.

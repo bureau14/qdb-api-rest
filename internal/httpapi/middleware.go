@@ -68,8 +68,9 @@ func (rec *responseRecorder) Unwrap() http.ResponseWriter {
 
 // WithRequestLogging puts the request id on the request context and on
 // the response, tags the context with the HTTP plane, and logs one access
-// line when the handler returns, so log lines join on the id. The entry
-// point wraps the composed router in it once.
+// line when the handler ends, also when it aborts its response, so the
+// log lines of one request can be joined on the id. The entry point wraps
+// the composed router in it once.
 func WithRequestLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -77,16 +78,21 @@ func WithRequestLogging(next http.Handler) http.Handler {
 		w.Header().Set(requestIDHeader, id)
 		ctx := observe.WithPlane(observe.WithAttrs(r.Context(), observe.KeyRequestID, id), observe.PlaneHTTP)
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+		// The line is written in a defer, so an aborted response also gets
+		// its line, under the status the handler wrote.
+		defer func() {
+			observe.Logger(ctx).InfoContext(ctx, "request",
+				"method", r.Method, "path", r.URL.Path,
+				"status", rec.status, "bytes", rec.bytes,
+				"duration_ms", time.Since(start).Milliseconds())
+		}()
 		next.ServeHTTP(rec, r.WithContext(ctx))
-		observe.Logger(ctx).InfoContext(ctx, "request",
-			"method", r.Method, "path", r.URL.Path,
-			"status", rec.status, "bytes", rec.bytes,
-			"duration_ms", time.Since(start).Milliseconds())
 	})
 }
 
 // withRequestMetrics records the duration of a data route under its
-// method, its route and the status it answered.
+// method, its route and the status it answered, also when the handler
+// aborts its response.
 func withRequestMetrics(pattern string, next http.Handler) http.Handler {
 	// The method and the route come from the registration's pattern, so
 	// the label set is bounded where the raw path is not.
@@ -94,8 +100,12 @@ func withRequestMetrics(pattern string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+		// The sample is taken in a defer, so an aborted response is recorded
+		// under the status the handler wrote, as the access line is.
+		defer func() {
+			observe.MetricsFrom(r.Context()).ObserveRequest(method, route, rec.status, time.Since(start))
+		}()
 		next.ServeHTTP(rec, r)
-		observe.MetricsFrom(r.Context()).ObserveRequest(method, route, rec.status, time.Since(start))
 	})
 }
 

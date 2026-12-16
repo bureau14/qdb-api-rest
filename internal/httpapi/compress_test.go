@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -97,6 +98,54 @@ func TestCompressionHeldStatus(t *testing.T) {
 		var p problem
 		if err := json.Unmarshal(decompress(t, c, resp.Body.Bytes()), &p); err != nil || p.Status != http.StatusTeapot {
 			t.Errorf("%s: problem body %v (%v)", c, p, err)
+		}
+	}
+}
+
+// TestCompressionAbortWritesNoTrailer checks that a handler that panics
+// after writing leaves a compressed body that no decoder reads as
+// complete.
+func TestCompressionAbortWritesNoTrailer(t *testing.T) {
+	// A megabyte of seeded random bytes makes both encoders write whole
+	// blocks before the panic. A zstd encoder holds back a smaller input,
+	// and the zstd decoder reads an empty body as a valid empty stream.
+	payload := make([]byte, 1<<20)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(payload)
+	abort := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+		panic(http.ErrAbortHandler)
+	})
+	for _, c := range []coding{gzipCoding, zstdCoding} {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set("Accept-Encoding", string(c))
+		resp := httptest.NewRecorder()
+		// The test recovers the abort where net/http would, so the recorder
+		// keeps what the compressor wrote before the panic.
+		func() {
+			defer func() { _ = recover() }()
+			WithCompression(abort).ServeHTTP(resp, req)
+		}()
+		if resp.Body.Len() == 0 {
+			t.Fatalf("%s: no compressed byte before the panic", c)
+		}
+		// The reference decoder reads to the cut and fails there, where a
+		// closed stream would have given back the payload.
+		var err error
+		switch c {
+		case gzipCoding:
+			var z *gzip.Reader
+			if z, err = gzip.NewReader(resp.Body); err == nil {
+				_, err = io.ReadAll(z)
+			}
+		case zstdCoding:
+			var z *zstd.Decoder
+			if z, err = zstd.NewReader(resp.Body); err == nil {
+				_, err = io.ReadAll(z)
+				z.Close()
+			}
+		}
+		if err == nil {
+			t.Errorf("%s: the truncated body decoded as complete", c)
 		}
 	}
 }

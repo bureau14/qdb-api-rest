@@ -144,9 +144,12 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   range, an unknown column, a filter value that does not parse and a
   filter that qdbd refuses are 400. The sink sets `Content-Type`
   and runs `EncodeStream` through the byte counter, and the session is
-  held until the client has read. The sink's error is kept apart from
-  the call's. With zero bytes out it is 500. After the first byte the
-  stream is cut with one warning line, and the sink still returns the
+  held until the client has read. The sink keeps its error apart from
+  the call's error. `endStream`, which the query endpoint also calls,
+  adds the totals and ends a failed stream. With zero bytes out it
+  answers 500. After the first byte it logs one warning line, or a debug
+  line when the caller's context ended, and aborts
+  the connection with `http.ErrAbortHandler`. The sink also returns its
   error, so the breaker hears of a fetch that found the cluster gone. A
   read is never retried. An empty table answers its schema in every
   format.
@@ -187,8 +190,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   gzip reader's open.
 - There is no flushing writer, because the encoder's own buffer and
   `net/http`'s chunking already stream. The handler wraps the response
-  in a byte counter only, so an encode error with zero bytes out is a
-  problem response and one with bytes out is a log line. The counter
+  in a byte counter only, so `endStream` knows whether a byte has gone
+  out. The counter
   also records the time to the first byte, and the handler adds its
   count to the format's byte total when the stream ends. The query and
   table-read sinks wrap their batches in `query.CountRows`, and the
@@ -220,7 +223,10 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   `/debug/pprof/` stay outside both: the exposition compresses through
   the client's own writer when a scraper asks, and the profiler's
   answers are the stdlib's. The login and the refresh are compressed
-  but unauthenticated.
+  but unauthenticated. `WithRequestLogging` and `withRequestMetrics`
+  record in a defer, so a request whose handler aborts its response
+  still gets its access line and its duration sample, under the status
+  the handler wrote (owner, 2026-12-15).
 - Readiness reads nothing of the serving lifecycle. The drain closes
   the listeners before anything else (`cmd/qdb_rest/AGENTS.md`), so a
   prober's next connection is refused (ADR-0004, rule 2).
@@ -230,10 +236,12 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   client's order, the first of `gzip`, `zstd` and `identity` wins, and
   `q` is not read. The writer holds the status back until the first body
   byte, then labels and compresses, so a bodiless status goes out bare
-  and a problem body compresses like a result. The level is the fastest,
+  and a problem body compresses like a result. The writer closes its
+  compressor only when the handler returns, so a response whose handler
+  panics ends without its trailer. The level is the fastest,
   there is one compressor per response, and there is no knob. The
   handler's `countingWriter` counts bytes into the compressor, and the
-  access line counts bytes on the wire. The request side is
+  access line counts the compressed bytes. The request side is
   `newDecompressor`, the inverse of `newCompressor`, with zstd at
   concurrency one so a request spawns no goroutines.
 - The edge enriches and handlers do not. `WithRequestLogging` tags the
@@ -308,4 +316,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   reach qdbd would need a classification of every row that nothing
   checks. The
   login verdicts, the bearer edge, the codings and the DuckDB instance cap keep their own tests, because they need the secure cluster, a fixed clock, a decompressor or a cluster of their own limit.
+  The abort of a failed stream has its own test,
+  `TestAbortedResponseBreaksReadAndKeepsAccessLine`, which runs over an
+  `httptest.Server`, because only a real connection shows what a client
+  sees of the abort (owner, 2026-12-15).
 - The bearer edge is pinned with a fixed clock passed to `auth.New`.
