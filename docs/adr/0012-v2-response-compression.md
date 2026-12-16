@@ -44,8 +44,8 @@ vendored bytes.
   never grows a second shape. The v1 routes wrap the same exported
   writer, `WithCompression`, so one rule reads every client's
   `Accept-Encoding` on both surfaces (ADR-0007).
-- The access line counts wire bytes, because compression sits inside
-  the request logger.
+- The access line counts the compressed bytes, because compression sits
+  inside the request logger.
 - A level knob or pooled compressors are additions the bench can ask
   for without a wire change.
 - The tree answers the brief's open question on vendoring
