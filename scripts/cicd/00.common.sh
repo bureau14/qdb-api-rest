@@ -32,7 +32,7 @@ cicd_trust_workspace() {
 
 # cicd_setup_go_toolchain derives GO from GOROOT and validates the binary.
 #
-# Inputs:  GOROOT  -- set by .buildkite/pipeline.py::_go_env_for_agent() from
+# Inputs:  GOROOT  -- set by .buildkite/pipeline.yml from
 #                     the per-OS QDB_CICD_AGENT_GO<slug>_ROOT agent env var.
 #                     The Buildkite agent shell substitutes the value at
 #                     job-start.
@@ -45,7 +45,7 @@ cicd_trust_workspace() {
 cicd_setup_go_toolchain() {
     if [[ -z "${GOROOT:-}" ]]; then
         echo "cicd_setup_go_toolchain: GOROOT is not set." >&2
-        echo "Expected injection from pipeline.py::_go_env_for_agent() via QDB_CICD_AGENT_GO<slug>_ROOT." >&2
+        echo "Expected injection from .buildkite/pipeline.yml via QDB_CICD_AGENT_GO<slug>_ROOT." >&2
         return 1
     fi
 
@@ -87,7 +87,7 @@ export -f cicd_setup_go_toolchain
 # cicd_setup_cpu_baseline translates QDB_CPU_ARCHITECTURE_CORE2 into GOAMD64.
 #
 # QDB_CPU_ARCHITECTURE_CORE2 is quasardb's canonical "build for the legacy
-# baseline" switch, which .buildkite/pipeline.py sets per platform as
+# baseline" switch, which .buildkite/pipeline.yml sets per platform as
 # quasardb's own pipeline does. core2 compiles as -march=core2 (up to SSSE3
 # only). GOAMD64=v2 requires SSE4.2 and POPCNT, which Core 2 does not have,
 # so v1 is the correct floor. The default build is -march=haswell, which is
@@ -131,7 +131,7 @@ export -f cicd_setup_cpu_baseline
 cicd_assert_qdb_tree() {
     if [[ ! -d "${BASE_DIR}/qdb/lib" || ! -d "${BASE_DIR}/qdb/include" ]]; then
         echo "ERROR: expected qdb/lib and qdb/include to be present." >&2
-        echo "The qdb-artifacts plugin download (declared in .buildkite/steps/) populates qdb/." >&2
+        echo "The qdb-artifacts plugin download (declared in .buildkite/pipeline.yml) populates qdb/." >&2
         return 1
     fi
     if [[ "$(uname)" == "Linux" && ! -f "${BASE_DIR}/qdb/lib/libqdb_api.a" ]]; then
@@ -142,7 +142,7 @@ cicd_assert_qdb_tree() {
     # duck/ is qdb-duck's package, which every platform links (ADR-0017).
     if [[ ! -f "${BASE_DIR}/duck/include/duckdb.h" ]]; then
         echo "ERROR: expected duck/include/duckdb.h, the qdb-duck package." >&2
-        echo "The qdb-artifacts plugin download (declared in .buildkite/steps/) populates duck/." >&2
+        echo "The qdb-artifacts plugin download (declared in .buildkite/pipeline.yml) populates duck/." >&2
         return 1
     fi
     echo "cicd_assert_qdb_tree: duck/ layout ok"

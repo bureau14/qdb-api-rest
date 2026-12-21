@@ -1,0 +1,129 @@
+env:
+  AWS_DEFAULT_REGION: eu-west-1
+  # Go 1.27. The one place that names the Go version. The doubled $$ escapes
+  # Buildkite's upload-time interpolation, so the agent shell expands the
+  # variable at job start. The per-OS packer scripts in qdb-cloud-deployments
+  # write it (agents/debian/scripts/36-write-agent-env.sh).
+  GOROOT: $$QDB_CICD_AGENT_GO127_ROOT
+  GOPATH: $$QDB_CICD_AGENT_GO127_PATH
+
+steps:
+  - key: lint
+    label: ":golangci-lint: lint"
+    # The same container as the Linux build steps.
+    container: bureau14/builder:rhel7
+    commands:
+      - bash scripts/cicd/10.lint.sh
+    timeout_in_minutes: 15
+    plugins:
+      - bureau14/qdb-artifacts#master:
+          download:
+            clean: true
+            projects:
+              # golangci-lint compiles the cgo packages: it needs a C API and
+              # a libduckdb to typecheck against, not the ones of a platform.
+              # The lint agent is haswell-class.
+              - project_id: quasardb-build
+                variant: linux-haswell-release
+                step: build
+                output-dir: qdb
+                extract: true
+                files: ["*-c-api.tar.zst!*"]
+              - project_id: qdb-duck
+                variant: linux-haswell-release
+                step: build
+                output-dir: duck
+                extract: true
+                files: ["artifacts/qdb-duck-*-libduckdb.tar.zst!*"]
+
+  - step_id: build
+    label: ":hammer: build"
+    matrix:
+      setup:
+        # quasardb's own platform matrix, name for name, so each cell
+        # downloads the variant that quasardb-build publishes. Both amd64
+        # baselines are built because QuasarDB publishes a core2 variant of
+        # every C++ artifact: a GOAMD64=v3 binary linked against a
+        # -march=core2 libqdb_api cannot run on the pre-2013 hardware that
+        # variant serves.
+        platform:
+          - linux-amd64-core2
+          - linux-amd64-haswell
+          - linux-aarch64
+          - windows-amd64-core2
+          - windows-amd64-haswell
+          - freebsd-amd64-core2
+          - freebsd-amd64-haswell
+          - macos-aarch64
+        # This repository has no Release/Debug axis. Release puts "release" in
+        # the slug, so the step publishes the rest archive under the variant it
+        # downloads its dependencies under, the variant qdb-pkg-archives asks
+        # for.
+        build_type: [Release]
+      adjustments:
+        # The gcc that quasardb builds with, kept in sync with quasardb's
+        # scripts/cicd/CMakePresets.json. The other OSes run on bare agents,
+        # where cgo finds the compiler itself, on Windows through the PATH
+        # that .envrc prepends.
+        - with: { os: linux }
+          container: bureau14/builder:rhel7
+          env:
+            CC: $$QDB_CICD_AGENT_GCC16_CC
+            CXX: $$QDB_CICD_AGENT_GCC16_CXX
+        # QuasarDB's switch for the legacy baseline, as in quasardb's own
+        # pipeline. Its absence means haswell. 00.common.sh derives GOAMD64
+        # from it (core2 -> v1, else v3), so GOAMD64 is not set here, where it
+        # could drift apart from the switch.
+        - with: { cpu: core2 }
+          env: { QDB_CPU_ARCHITECTURE_CORE2: "ON" }
+    # The qdb-test-setup submodule (scripts/tests/setup/) starts qdbd from
+    # qdb/, and hooks/pre-exit stops it. The e2e harness (tests/e2e/) runs
+    # against that qdbd and the binary the build produced (docs/e2e.md, "In
+    # Buildkite"). The package command runs last, so the plugin uploads and
+    # promotes the archive only when every command passed.
+    commands:
+      - echo \"+++ Start services\"
+      - bash scripts/tests/setup/start-services.sh
+      - echo \"+++ Build\"
+      - bash scripts/cicd/20.build.sh
+      - echo \"+++ Tests\"
+      - bash scripts/cicd/30.test.sh
+      - echo \"+++ Tests - e2e\"
+      - bash scripts/cicd/40.test-e2e.sh
+      - echo \"+++ Package\"
+      - bash scripts/cicd/50.package.sh
+    timeout_in_minutes: 60
+    plugins:
+      - bureau14/qdb-artifacts#master:
+          download:
+            clean: true
+            projects:
+              # qdb/ gets the QuasarDB project layout, and duck/ gets
+              # qdb-duck's package, DuckDB with the quasar extension linked
+              # in. The build links the binary against both trees.
+              - project_id: quasardb-build
+                step: build
+                output-dir: qdb
+                extract: true
+                files:
+                  - "*-c-api.tar.zst!*"
+                  - "*-server.tar.zst!*"
+                  - "*-utils.tar.zst!*"
+              - project_id: qdb-duck
+                step: build
+                output-dir: duck
+                extract: true
+                files: ["artifacts/qdb-duck-*-libduckdb.tar.zst!*"]
+          upload:
+            files: ["artifacts/*-rest.*"]
+            # qdb-pkg-archives downloads the archive by its bare name.
+            base-dir: artifacts
+          promote: {}
+      - bureau14/qdb-test-report#master:
+          job:
+            junit_input_path: "test-reports/*.xml"
+            # 40.test-e2e.sh writes the archive only when the round trip
+            # fails, and the plugin only warns when it is missing.
+            artifacts:
+              - name: "e2e round trip files"
+                input_path: "e2e-round-trip.tar.gz"
