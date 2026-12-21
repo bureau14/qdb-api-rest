@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# This is the Buildkite e2e step for qdb-api-rest. .buildkite/steps/_build.yml
-# invokes it after 30.test.sh, on every platform. It runs the v2 round
+# This is the Buildkite e2e step for qdb-api-rest. The build step of
+# .buildkite/pipeline.yml invokes it after 30.test.sh, on every platform. It runs the v2 round
 # trip (docs/e2e.md, "In Buildkite") through the harness Makefile,
 # against the qdbd start-services.sh started earlier in the step and the
 # binary 20.build.sh built.
@@ -21,7 +21,7 @@
 #    round trip runs live in bin/.
 # 5. Run make test-round-trip with the built binary. When it fails, dump
 #    the logs and pack the failing run's files into one archive, which
-#    the test-report plugin in .buildkite/steps/_build.yml uploads.
+#    the test-report plugin in .buildkite/pipeline.yml uploads.
 
 set -euo pipefail
 
@@ -133,7 +133,7 @@ dump_e2e_failure_logs() {
     done
 }
 
-# E2E_ARCHIVE is the failing run's archive. .buildkite/steps/_build.yml
+# E2E_ARCHIVE is the failing run's archive. .buildkite/pipeline.yml
 # names the same path in the test-report plugin's artifacts list.
 E2E_ARCHIVE="${BASE_DIR}/e2e-round-trip.tar.gz"
 

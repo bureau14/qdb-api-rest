@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # This is the Buildkite test step for qdb-api-rest. It runs `go test
 # ./...` against the qdbd that start-services.sh started earlier in the
-# _build.yml chain, with nothing skipped. go-junit-report, installed by
+# build step, with nothing skipped. go-junit-report, installed by
 # cicd_setup_go_toolchain, converts the output to JUnit XML for the
 # qdb-test-report plugin.
 
