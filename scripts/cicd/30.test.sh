@@ -35,5 +35,4 @@ fi
 # -p 1 runs the test packages one at a time, because they share the two test
 # clusters (internal/AGENTS.md, Tests, says why and what was rejected).
 GOAMD64="${GOAMD64:-}" \
-    "${GO}" test "${GO_EXTRA_FLAGS[@]+"${GO_EXTRA_FLAGS[@]}"}" -mod=vendor -buildvcs=false -p 1 -v -race ./... \
-    | "${GO_JUNIT_REPORT}" -out "${TEST_REPORT_DIR}/unit-junit-report.xml" -iocopy
+    cicd_go_test unit "${GO_EXTRA_FLAGS[@]+"${GO_EXTRA_FLAGS[@]}"}" -mod=vendor -buildvcs=false -p 1 -v

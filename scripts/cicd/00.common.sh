@@ -22,6 +22,29 @@ export BASE_DIR
 export TEST_REPORT_DIR="${BASE_DIR}/test-reports"
 mkdir -p "${TEST_REPORT_DIR}"
 
+# cicd_go_test writes one JUnit report per phase and fails if it contains
+# no test cases. The callers enable pipefail so a failed go test also fails CI.
+cicd_go_test() {
+    local report="${TEST_REPORT_DIR}/$1-junit-report.xml"
+    shift
+
+    # On FreeBSD with ASLR, the race runtime can exit successfully before
+    # any test starts (https://github.com/golang/go/issues/65425).
+    local race=true
+    if [[ "$(uname)" == FreeBSD ]]; then
+        race=false
+    fi
+
+    "${GO}" test -race="${race}" "$@" ./... \
+        | "${GO_JUNIT_REPORT}" -out "${report}" -iocopy
+
+    if ! grep -Eq '<testcase[[:space:]>]' "${report}"; then
+        echo "No Go test cases reported in ${report}" >&2
+        return 1
+    fi
+}
+
+
 # cicd_trust_workspace lets git operate on the checkout. The docker plugin
 # propagates the host UID into the container, and git refuses to operate on
 # a workspace owned by a different user, so every step calls this before
