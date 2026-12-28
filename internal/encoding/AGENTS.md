@@ -190,10 +190,13 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   as one body over `table.Body` and decodes them back to the batches it
   drew, without a cluster. The faults of a body are one property over
   every codec, which draws one mutation of the batch before encoding
-  it, so the fault logic is written once. What a batch cannot express,
-  bytes that are not the format, a value of the wrong kind and a JSON
-  body of the wrong shape, is one short table per format. A second property shuffles the tables' rows
-  through the stream encoder.
+  it, so the fault logic is written once. The faults that this property does not draw are one short table per
+  format: bytes that are not the format, a value of the wrong kind, a JSON
+  body of the wrong shape and an Arrow column that cannot be cast. A
+  second property shuffles the tables' rows through the stream encoder. A
+  third property, `TestDecodeCast`, draws an Arrow body in the compatible
+  types and compares the decoded batch with the same values in the
+  reader's types.
 - A test helper that parses a body is named `read*`, because `decode`
   is the package's word for its `Decoder`. `encoding_test.go` holds the
   helpers both files share.

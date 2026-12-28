@@ -3,20 +3,25 @@
 // and checks that the decoder returns the batches that were drawn. The
 // fault property draws one mutation of that body and checks that the
 // decoder refuses it. The interleaved property shuffles the tables' rows
-// through the stream encoder. The faults a batch cannot express are one
-// short table per format.
+// through the stream encoder. The cast property draws an Arrow body in
+// every type the decoder converts. The faults that the drawn mutations do
+// not reach are one short table per format.
 package encoding
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"pgregory.net/rapid"
 
@@ -409,10 +414,330 @@ func TestDecodeInterleaved(t *testing.T) {
 	}
 }
 
-// TestDecodeFormatFaults checks the faults a batch cannot express, one
-// short table per format: bytes that are not the format, a fraction in
-// an int64 column, a value of the wrong JSON kind, and a columnar JSON
-// body of the wrong shape.
+// The types that the cast accepts, by kind, with the reader's own type
+// among them.
+var (
+	textTypes      = []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView}
+	timestampTypes = []arrow.DataType{
+		&arrow.TimestampType{Unit: arrow.Second},
+		&arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: "Europe/Paris"},
+		&arrow.TimestampType{Unit: arrow.Microsecond},
+		&arrow.TimestampType{Unit: arrow.Nanosecond},
+		&arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "UTC"},
+	}
+	compatibleTypes = slices.Concat(textTypes, timestampTypes, []arrow.DataType{
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView,
+		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
+		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32,
+		arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64,
+	})
+	indexTypes = []arrow.DataType{
+		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
+		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32, arrow.PrimitiveTypes.Uint64,
+	}
+)
+
+// drawType draws one of the types, or a dictionary of one.
+func drawType(t *rapid.T, types []arrow.DataType) arrow.DataType {
+	dt := rapid.SampledFrom(types).Draw(t, "type")
+	if rapid.Bool().Draw(t, "dictionary") {
+		return &arrow.DictionaryType{IndexType: rapid.SampledFrom(indexTypes).Draw(t, "index type"), ValueType: dt}
+	}
+	return dt
+}
+
+// appendWant appends one drawn value to a column of the reader's type.
+type appendWant func(want array.Builder)
+
+// appendDrawn draws a value, appends it to src, and returns the function
+// that appends the same value, as to gives it, to the reader's column.
+func appendDrawn[N, W any](t *rapid.T, gen *rapid.Generator[N], src interface{ Append(N) }, to func(N) W) appendWant {
+	v := gen.Draw(t, "value")
+	src.Append(v)
+	return func(want array.Builder) { want.(interface{ Append(W) }).Append(to(v)) }
+}
+
+// widen returns the number in the reader's type.
+func widen[N int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | float32 | float64, W int64 | float64](v N) W {
+	return W(v)
+}
+
+// keep returns the value as it is.
+func keep[V any](v V) V { return v }
+
+// drawHalf draws a float16 and appends it to src. The expected value comes
+// from the integer the float16 is built from.
+func drawHalf(t *rapid.T, src *array.Float16Builder) appendWant {
+	var n float16.Num
+	var want float64
+	if rapid.Bool().Draw(t, "subnormal") {
+		// A subnormal is its fraction k times 2^-24.
+		k := rapid.Uint16Range(1, 0x3ff).Draw(t, "fraction")
+		n, want = float16.FromBits(k), float64(k)*0x1p-24
+		if rapid.Bool().Draw(t, "negative") {
+			n, want = float16.FromBits(0x8000|k), -want
+		}
+	} else {
+		// The 11-bit significand holds every eighth up to 256.
+		k := rapid.IntRange(-2048, 2048).Draw(t, "eighths")
+		n, want = float16.New(float32(k)/8), float64(k)/8
+	}
+	src.Append(n)
+	return func(b array.Builder) { b.(*array.Float64Builder).Append(want) }
+}
+
+// drawValue draws a value of src's type and appends it to src.
+func drawValue(t *rapid.T, src array.Builder) appendWant {
+	switch b := src.(type) {
+	case *array.Int8Builder:
+		return appendDrawn(t, rapid.Int8(), b, widen[int8, int64])
+	case *array.Int16Builder:
+		return appendDrawn(t, rapid.Int16(), b, widen[int16, int64])
+	case *array.Int32Builder:
+		return appendDrawn(t, rapid.Int32(), b, widen[int32, int64])
+	case *array.Int64Builder:
+		return appendDrawn(t, rapid.Int64(), b, keep[int64])
+	case *array.Uint8Builder:
+		return appendDrawn(t, rapid.Uint8(), b, widen[uint8, int64])
+	case *array.Uint16Builder:
+		return appendDrawn(t, rapid.Uint16(), b, widen[uint16, int64])
+	case *array.Uint32Builder:
+		return appendDrawn(t, rapid.Uint32(), b, widen[uint32, int64])
+	case *array.Float16Builder:
+		return drawHalf(t, b)
+	case *array.Float32Builder:
+		return appendDrawn(t, rapid.Float32(), b, widen[float32, float64])
+	case *array.Float64Builder:
+		return appendDrawn(t, rapid.Float64(), b, keep[float64])
+	case *array.TimestampBuilder:
+		// The value stays within the range that its unit can hold in
+		// nanoseconds.
+		unit := int64(b.Type().(*arrow.TimestampType).Unit.Multiplier())
+		v := rapid.Int64Range(math.MinInt64/unit, math.MaxInt64/unit).Draw(t, "value")
+		b.Append(arrow.Timestamp(v))
+		return func(want array.Builder) { want.(*array.TimestampBuilder).Append(arrow.Timestamp(v * unit)) }
+	case interface{ Append(string) }:
+		return appendDrawn(t, rapid.String(), b, keep[string])
+	case interface{ Append([]byte) }:
+		return appendDrawn(t, rapid.SliceOf(rapid.Byte()), b, keep[[]byte])
+	}
+	t.Fatalf("drawValue: %s", src.Type())
+	return nil
+}
+
+// drawColumn draws a column of rows cells in the type dt, and returns it
+// with the same cells in the reader's type. value draws one cell and
+// appends it. The caller releases both columns.
+func drawColumn(t *rapid.T, dt arrow.DataType, rows int, nullable bool, value func(*rapid.T, array.Builder) appendWant) (src, want arrow.Array) {
+	wb := array.NewBuilder(memory.DefaultAllocator, targetType(dt))
+	defer wb.Release()
+	isNull := func() bool { return nullable && rapid.IntRange(0, 3).Draw(t, "null") == 0 }
+
+	dict, ok := dt.(*arrow.DictionaryType)
+	if !ok {
+		sb := array.NewBuilder(memory.DefaultAllocator, dt)
+		defer sb.Release()
+		for range rows {
+			if isNull() {
+				sb.AppendNull()
+				wb.AppendNull()
+				continue
+			}
+			value(t, sb)(wb)
+		}
+		return sb.NewArray(), wb.NewArray()
+	}
+
+	// A dictionary is built from an index array and a values array, because
+	// arrow-go's builder refuses large and view values.
+	vb := array.NewBuilder(memory.DefaultAllocator, dict.ValueType)
+	defer vb.Release()
+	appends := make([]appendWant, rapid.IntRange(1, 4).Draw(t, "values"))
+	for i := range appends {
+		appends[i] = value(t, vb)
+	}
+	// The last value is null, so a null cell comes from the index or from the
+	// value it points at.
+	vb.AppendNull()
+	ib := array.NewBuilder(memory.DefaultAllocator, dict.IndexType)
+	defer ib.Release()
+	for range rows {
+		i := rapid.IntRange(0, len(appends)-1).Draw(t, "index")
+		switch {
+		case !isNull():
+			appends[i](wb)
+		case rapid.Bool().Draw(t, "null index"):
+			ib.AppendNull()
+			wb.AppendNull()
+			continue
+		default:
+			i = len(appends)
+			wb.AppendNull()
+		}
+		// Every index builder reads a number from its text, so the eight index
+		// types need no case each.
+		if err := ib.AppendValueFromString(strconv.Itoa(i)); err != nil {
+			t.Fatalf("index: %v", err)
+		}
+	}
+	values, indices := vb.NewArray(), ib.NewArray()
+	defer values.Release()
+	defer indices.Release()
+	return array.NewDictionaryArray(dict, indices, values), wb.NewArray()
+}
+
+// drawCompatible draws the rows of one table in compatible types: the body
+// with $table, $timestamp and one to five data columns, and the batch that
+// the decoder must answer for it. Both are released on cleanup.
+func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
+	// The decoder returns no batch for an empty body.
+	rows := rapid.IntRange(1, 20).Draw(t, "rows")
+	var bodyFields, wantFields []arrow.Field
+	var bodyCols, wantCols []arrow.Array
+	add := func(name string, dt arrow.DataType, nullable bool, value func(*rapid.T, array.Builder) appendWant) {
+		src, reader := drawColumn(t, dt, rows, nullable, value)
+		t.Cleanup(src.Release)
+		t.Cleanup(reader.Release)
+		bodyFields = append(bodyFields, arrow.Field{Name: name, Type: dt, Nullable: true})
+		bodyCols = append(bodyCols, src)
+		// The decoder drops $table from its batch.
+		if name != "$table" {
+			wantFields = append(wantFields, arrow.Field{Name: name, Type: reader.DataType(), Nullable: true})
+			wantCols = append(wantCols, reader)
+		}
+	}
+
+	// Every row names the same table, and neither $table nor $timestamp may
+	// be null.
+	add("$table", drawType(t, textTypes), false, func(_ *rapid.T, b array.Builder) appendWant {
+		b.(interface{ Append(string) }).Append("a")
+		return func(want array.Builder) { want.(*array.StringBuilder).Append("a") }
+	})
+	add("$timestamp", drawType(t, timestampTypes), false, drawValue)
+	for i := range rapid.IntRange(1, 5).Draw(t, "columns") {
+		add("c"+strconv.Itoa(i), drawType(t, compatibleTypes), true, drawValue)
+	}
+
+	body = array.NewRecordBatch(arrow.NewSchema(bodyFields, nil), bodyCols, int64(rows))
+	want = array.NewRecordBatch(arrow.NewSchema(wantFields, nil), wantCols, int64(rows))
+	t.Cleanup(body.Release)
+	t.Cleanup(want.Release)
+	return body, want
+}
+
+// TestDecodeCast checks that a body in any mix of compatible Arrow types
+// decodes to the same values in the reader's types, nulls included.
+func TestDecodeCast(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		// Each value is drawn once and appended twice, to a column of the drawn
+		// type and to one of the reader's type.
+		//
+		// 1. We draw the body's columns and the batch they must decode to.
+		// 2. We encode the body cut in two at a drawn row, so that a
+		//    dictionary serves more than one batch.
+		// 3. We decode it and compare the batch with the expected one.
+
+		// 1. draw the columns
+		body, want := drawCompatible(rt)
+
+		// 2. encode the body in two batches
+		cut := rapid.Int64Range(0, body.NumRows()).Draw(rt, "cut")
+		head, tail := body.NewSlice(0, cut), body.NewSlice(cut, body.NumRows())
+		defer head.Release()
+		defer tail.Release()
+		stream := ipcStream(rt, head, tail)
+
+		// 3. decode and compare
+		got, err := Arrow{}.Decode(context.Background(), bytes.NewReader(stream), constant(want.Schema()))
+		if err != nil || len(got) != 1 {
+			rt.Fatalf("decode %v: %v, %v", body.Schema(), got, err)
+		}
+		defer got[0].Batch.Release()
+		if got[0].Table != "a" || !array.RecordEqual(want, got[0].Batch) {
+			rt.Fatalf("decoded %s\n%v\nwant\n%v", got[0].Table, got[0].Batch, want)
+		}
+	})
+}
+
+// fullBuilder is a string builder that reports a set number of bytes, so
+// that a test reaches the 2 GiB limit without the memory.
+type fullBuilder struct {
+	*array.StringBuilder
+	dataLen int
+}
+
+func (b fullBuilder) DataLen() int { return b.dataLen }
+
+// TestBytesAppenderLimit checks that a cell which would take a text column
+// past the 32-bit offsets is refused, and that one which just fits is
+// appended.
+func TestBytesAppenderLimit(t *testing.T) {
+	sb := array.NewStringBuilder(memory.DefaultAllocator)
+	defer sb.Release()
+	oneByte := func(int) string { return "x" }
+	if err := bytesAppender(fullBuilder{sb, math.MaxInt32 - 1}, oneByte)(0); err != nil || sb.Len() != 1 {
+		t.Errorf("a cell that fits: %v, %d cells", err, sb.Len())
+	}
+	if err := bytesAppender(fullBuilder{sb, math.MaxInt32}, oneByte)(0); err == nil || sb.Len() != 1 {
+		t.Errorf("a cell past the limit: %v, %d cells", err, sb.Len())
+	}
+}
+
+// oneRow returns an Arrow body of one row for table a, with the two given
+// columns as $timestamp and i. It releases both.
+func oneRow(t failer, timestamp, i arrow.Array) []byte {
+	t.Helper()
+	tb := array.NewStringBuilder(memory.DefaultAllocator)
+	defer tb.Release()
+	tb.Append("a")
+	cols := []arrow.Array{tb.NewArray(), timestamp, i}
+	rec := array.NewRecordBatch(arrow.NewSchema([]arrow.Field{
+		specials[0],
+		{Name: "$timestamp", Type: timestamp.DataType()},
+		{Name: "i", Type: i.DataType(), Nullable: true},
+	}, nil), cols, 1)
+	defer rec.Release()
+	for _, c := range cols {
+		c.Release()
+	}
+	return ipcStream(t, rec)
+}
+
+// micros returns a timestamp[us] column of one cell.
+func micros(v int64) arrow.Array {
+	b := array.NewTimestampBuilder(memory.DefaultAllocator, &arrow.TimestampType{Unit: arrow.Microsecond})
+	defer b.Release()
+	b.Append(arrow.Timestamp(v))
+	return b.NewArray()
+}
+
+// numbers returns a column of the type dt from a JSON array.
+func numbers(t failer, dt arrow.DataType, values string) arrow.Array {
+	t.Helper()
+	a, _, err := array.FromJSON(memory.DefaultAllocator, dt, strings.NewReader(values))
+	if err != nil {
+		t.Fatalf("%s from %s: %v", dt, values, err)
+	}
+	return a
+}
+
+// pastTheEnd returns a dictionary column of one cell, whose index points
+// past the end of the values.
+func pastTheEnd(t failer) arrow.Array {
+	t.Helper()
+	// The null gives the values a validity bitmap, whose padding would read
+	// as null at the index.
+	values := numbers(t, arrow.PrimitiveTypes.Int64, "[1, null]")
+	defer values.Release()
+	index := numbers(t, arrow.PrimitiveTypes.Int32, "[5]")
+	defer index.Release()
+	return array.NewDictionaryArray(&arrow.DictionaryType{IndexType: index.DataType(), ValueType: values.DataType()}, index, values)
+}
+
+// TestDecodeFormatFaults checks the faults that the drawn mutations do not
+// reach, one short table per format: bytes that are not the format, a
+// fraction in an int64 column, a value of the wrong JSON kind, a columnar
+// JSON body of the wrong shape, and an Arrow column that cannot be cast.
 func TestDecodeFormatFaults(t *testing.T) {
 	// Every case decodes under one schema of one int64 column, which is
 	// enough for a fault of the bytes or of a value's kind
@@ -443,6 +768,15 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"ndjson: number in a string":  {NDJSON{}, []byte(`{"$table":"a","$timestamp":0,"i":1}` + "\n")},
 		// the IPC reader refuses what is not a stream when it reads the schema
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
+		// a time past either end of the range would wrap to a wrong time.
+		// Clients store 0001-01-01 for "no date"
+		"arrow: timestamp too late":  {Arrow{}, oneRow(t, micros(math.MaxInt64), numbers(t, arrow.PrimitiveTypes.Int64, "[1]"))},
+		"arrow: timestamp too early": {Arrow{}, oneRow(t, micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), numbers(t, arrow.PrimitiveTypes.Int64, "[1]"))},
+		// a cast to int64 would store the upper half of uint64 as negative
+		// numbers
+		"arrow: uint64": {Arrow{}, oneRow(t, micros(0), numbers(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
+		// arrow-go panics on the value that the index points at
+		"arrow: dictionary index": {Arrow{}, oneRow(t, micros(0), pastTheEnd(t))},
 		// the standard library's parse error surfaces as the body's fault
 		"json: not json": {JSON{}, []byte(`{"columns":`)},
 		// the body is one result or an array of results
