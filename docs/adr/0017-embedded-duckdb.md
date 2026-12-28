@@ -77,9 +77,9 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
      cap to DuckDB, which stops at 90% of the disk space that is free when
      the instance first spills (owner, 2026-12-28). One query can still fill
      the disk, because DuckDB counts the space that only root may use as
-     free. ext4 reserves 5% of a disk for root by default. On a disk that is
-     more than half full, that is more than the tenth of the free space that
-     DuckDB leaves.
+     free. ext4 reserves 5% of a disk for root by default. DuckDB leaves a
+     tenth of the free space, which is less than that reserve once the disk
+     is more than half full.
    - The server gives each user's instance a subdirectory of the spill
      directory as DuckDB's `temp_directory`. DuckDB adds that directory to
      the filesystem allowlist when external access goes off, and refuses to
