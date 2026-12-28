@@ -48,9 +48,10 @@ func decompress(t failer, c coding, body []byte) []byte {
 	return out
 }
 
-// TestNegotiateCoding checks that the first listed coding that a weight of
-// zero does not rule out wins, that any other weight and the case of the name
-// change nothing, and that every other header means identity.
+// TestNegotiateCoding checks that the server picks the first listed coding
+// that it produces and that a weight of zero does not rule out. Any other
+// weight and the case of the name change nothing, and every other header
+// means identity.
 func TestNegotiateCoding(t *testing.T) {
 	cases := map[string]coding{
 		"":                          identityCoding,
