@@ -557,6 +557,8 @@ func drawColumn(t *rapid.T, k kind, rows int, nullable bool, value func(*rapid.T
 				wb.AppendNull()
 				continue
 			}
+			// value appends a drawn cell to the body's column, and the function
+			// it returns appends the same cell to the expected column.
 			value(t, sb)(wb)
 		}
 		return sb.NewArray(), wb.NewArray()
@@ -749,17 +751,16 @@ func brokenValues(t failer) []byte {
 	t.Helper()
 	text := func(s string) arrow.Array { return column(t, arrow.BinaryTypes.String, `["`+s+`"]`) }
 	body := oneRow(t, text("a"), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[0]"), text(strings.Repeat("x", 1000))))
-	// arrow-go's writer refuses such values, so the body is written whole and
-	// the end offset of the value is raised in its bytes. The metadata before
-	// the offsets can hold the same bytes, because it gives the length of the
-	// data as 1000. After the offsets come only the text and a row of short
-	// columns, so the last match is the offsets.
+	// The metadata before the offsets can hold the same bytes, because it gives
+	// the length of the data as 1000. After the offsets come only the text and a
+	// row of short columns, so the last match is the offsets.
 	offsets := bytes.LastIndex(body, []byte{0, 0, 0, 0, 0xe8, 0x03, 0, 0})
 	if offsets < 0 {
 		t.Fatalf("the body holds no offsets [0, 1000]")
 	}
-	// The end offset is the second of the two int32 values. This is its second
-	// byte, so the end moves from 1000 to 32744, past the 1000 bytes of data.
+	// arrow-go's writer refuses such values, so the finished body is changed.
+	// This is the second byte of the end offset, the second int32, so the end
+	// moves from 1000 to 32744, past the 1000 bytes of data.
 	body[offsets+5] = 0x7f
 	return body
 }
@@ -804,10 +805,10 @@ func TestDecodeFormatFaults(t *testing.T) {
 		// the IPC reader refuses what is not a stream when it reads the schema
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
 		// a time outside the range of 64-bit nanoseconds, which ends in the
-		// years 1677 and 2262, would wrap to a wrong time. The
-		// late one is the largest timestamp[us], which a generator would rarely
-		// draw, and clients store 0001-01-01 for "no date"
-		"arrow: timestamp too late":  {Arrow{}, oneRow(t, tableName(), micros(math.MaxInt64), int64s("[1]"))},
+		// years 1677 and 2262, would wrap to a wrong time. This one is the
+		// largest timestamp[us], which a generator would rarely draw
+		"arrow: timestamp too late": {Arrow{}, oneRow(t, tableName(), micros(math.MaxInt64), int64s("[1]"))},
+		// clients store 0001-01-01 for "no date"
 		"arrow: timestamp too early": {Arrow{}, oneRow(t, tableName(), micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), int64s("[1]"))},
 		// a cast to int64 would store the upper half of uint64 as negative
 		// numbers
