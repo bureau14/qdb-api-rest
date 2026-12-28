@@ -121,8 +121,8 @@ func newArrowTable(name string, body *arrow.Schema, schemaOf model.SchemaOf) (*a
 		}
 		// 3. check each type
 		// arrow.TypeEqual does not compare field metadata. The table reader
-		// puts max_width there on text and binary columns, and most clients do
-		// not send it.
+		// puts max_width there on text and binary columns, and a body may leave
+		// it out.
 		if want := schema.Field(idx[0]); !arrow.TypeEqual(f.Type, want.Type) {
 			return nil, fmt.Errorf("%w: column %s has type %s, the table's is %s", ErrInvalidRows, f.Name, f.Type, want.Type)
 		}
