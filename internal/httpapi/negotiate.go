@@ -26,8 +26,9 @@ func parseAccept(header string) []string {
 		// A content coding such as gzip has no slash, and ParseMediaType
 		// accepts a name without one.
 		name, params, err := mime.ParseMediaType(entry)
-		// ParseMediaType can return the name beside the error, but the weight
-		// behind the fault could be a refusal, as in gzip;q=0;foo.
+		// An entry with a malformed parameter is skipped even when its name is
+		// readable, because the client may have ruled the name out, as in
+		// gzip;q=0;foo.
 		if err != nil {
 			continue
 		}
