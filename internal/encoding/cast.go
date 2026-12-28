@@ -10,9 +10,10 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
-// targetType returns the reader's type that holds every value of t, a type
-// of the same kind. It returns t itself when t is a reader's type already or
-// has no such type.
+// targetType returns the reader's type that a column of type t is cast to. It
+// is a type of the same kind, and every value that fits in it keeps its exact
+// value. It returns t itself when t is a reader's type already or has no such
+// type.
 func targetType(t arrow.DataType) arrow.DataType {
 	switch t.ID() {
 	// uint64 is absent, because its upper half does not fit in an int64.
@@ -161,6 +162,33 @@ func recoverMalformed(err *error, row *int, offset int64) {
 	}
 }
 
+// dictionaryValues returns the values that a dictionary column's indices point
+// at. A malformed values array is ErrInvalidRows, which names the first row of
+// the batch.
+func dictionaryValues(d *array.Dictionary, offset int64) (values arrow.Array, err error) {
+	// arrow-go builds the values array on this call, and it panics when the
+	// values' own offsets are out of bounds.
+	defer recoverMalformed(&err, new(int), offset)
+	return d.Dictionary(), nil
+}
+
+// valueIndex returns a function that returns the index in cell i of a
+// dictionary column, and -1 for every negative index.
+func valueIndex(d *array.Dictionary) func(i int) int {
+	t := d.DataType().(*arrow.DictionaryType).IndexType
+	signed := arrow.IsSignedInteger(t.ID())
+	signBit := t.(arrow.FixedWidthDataType).BitWidth() - 1
+	return func(i int) int {
+		v := d.GetValueIndex(i)
+		// GetValueIndex reads a signed index as unsigned, so an int8 of -1
+		// arrives as 255, which a dictionary of 256 values has.
+		if signed && v>>signBit != 0 {
+			return -1
+		}
+		return v
+	}
+}
+
 // castColumn returns the column in the type to, which is targetType of its
 // own. The caller releases it. It fails for a malformed column and for a
 // value that the type cannot hold, and names the row, counted from offset.
@@ -176,7 +204,10 @@ func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Arr
 	// 1. find the cells
 	values, index, null := col, func(i int) int { return i }, col.IsNull
 	if d, ok := col.(*array.Dictionary); ok {
-		values, index = d.Dictionary(), d.GetValueIndex
+		if values, err = dictionaryValues(d, offset); err != nil {
+			return nil, err
+		}
+		index = valueIndex(d)
 		null = func(i int) bool {
 			if d.IsNull(i) {
 				return true

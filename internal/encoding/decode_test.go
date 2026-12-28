@@ -414,23 +414,32 @@ func TestDecodeInterleaved(t *testing.T) {
 	}
 }
 
-// The types that the cast accepts, by kind, with the reader's own type
-// among them.
+// kind is one of the reader's types with the types that are cast to it, the
+// reader's own type among them.
+type kind struct {
+	reader arrow.DataType
+	types  []arrow.DataType
+}
+
 var (
-	textTypes      = []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView}
-	timestampTypes = []arrow.DataType{
+	texts      = kind{arrow.BinaryTypes.String, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView}}
+	timestamps = kind{specials[1].Type, []arrow.DataType{
 		&arrow.TimestampType{Unit: arrow.Second},
 		&arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: "Europe/Paris"},
 		&arrow.TimestampType{Unit: arrow.Microsecond},
 		&arrow.TimestampType{Unit: arrow.Nanosecond},
 		&arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "UTC"},
+	}}
+	kinds = []kind{
+		texts,
+		timestamps,
+		{arrow.BinaryTypes.Binary, []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView}},
+		{arrow.PrimitiveTypes.Int64, []arrow.DataType{
+			arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
+			arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32,
+		}},
+		{arrow.PrimitiveTypes.Float64, []arrow.DataType{arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64}},
 	}
-	compatibleTypes = slices.Concat(textTypes, timestampTypes, []arrow.DataType{
-		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView,
-		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
-		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32,
-		arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64,
-	})
 	indexTypes = []arrow.DataType{
 		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
 		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32, arrow.PrimitiveTypes.Uint64,
@@ -525,11 +534,12 @@ func drawValue(t *rapid.T, src array.Builder) appendWant {
 	return nil
 }
 
-// drawColumn draws a column of rows cells in the type dt, and returns it
-// with the same cells in the reader's type. value draws one cell and
-// appends it. The caller releases both columns.
-func drawColumn(t *rapid.T, dt arrow.DataType, rows int, nullable bool, value func(*rapid.T, array.Builder) appendWant) (src, want arrow.Array) {
-	wb := array.NewBuilder(memory.DefaultAllocator, targetType(dt))
+// drawColumn draws a column of rows cells in one of the types of k, and
+// returns it with the same cells in the reader's type. value draws one cell
+// and appends it. The caller releases both columns.
+func drawColumn(t *rapid.T, k kind, rows int, nullable bool, value func(*rapid.T, array.Builder) appendWant) (src, want arrow.Array) {
+	dt := drawType(t, k.types)
+	wb := array.NewBuilder(memory.DefaultAllocator, k.reader)
 	defer wb.Release()
 	isNull := func() bool { return nullable && rapid.IntRange(0, 3).Draw(t, "null") == 0 }
 
@@ -594,28 +604,28 @@ func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
 	rows := rapid.IntRange(1, 20).Draw(t, "rows")
 	var bodyFields, wantFields []arrow.Field
 	var bodyCols, wantCols []arrow.Array
-	add := func(name string, dt arrow.DataType, nullable bool, value func(*rapid.T, array.Builder) appendWant) {
-		src, reader := drawColumn(t, dt, rows, nullable, value)
+	add := func(name string, k kind, nullable bool, value func(*rapid.T, array.Builder) appendWant) {
+		src, reader := drawColumn(t, k, rows, nullable, value)
 		t.Cleanup(src.Release)
 		t.Cleanup(reader.Release)
-		bodyFields = append(bodyFields, arrow.Field{Name: name, Type: dt, Nullable: true})
+		bodyFields = append(bodyFields, arrow.Field{Name: name, Type: src.DataType(), Nullable: true})
 		bodyCols = append(bodyCols, src)
 		// The decoder drops $table from its batch.
 		if name != "$table" {
-			wantFields = append(wantFields, arrow.Field{Name: name, Type: reader.DataType(), Nullable: true})
+			wantFields = append(wantFields, arrow.Field{Name: name, Type: k.reader, Nullable: true})
 			wantCols = append(wantCols, reader)
 		}
 	}
 
 	// Every row names the same table, and neither $table nor $timestamp may
 	// be null.
-	add("$table", drawType(t, textTypes), false, func(_ *rapid.T, b array.Builder) appendWant {
+	add("$table", texts, false, func(_ *rapid.T, b array.Builder) appendWant {
 		b.(interface{ Append(string) }).Append("a")
 		return func(want array.Builder) { want.(*array.StringBuilder).Append("a") }
 	})
-	add("$timestamp", drawType(t, timestampTypes), false, drawValue)
+	add("$timestamp", timestamps, false, drawValue)
 	for i := range rapid.IntRange(1, 5).Draw(t, "columns") {
-		add("c"+strconv.Itoa(i), drawType(t, compatibleTypes), true, drawValue)
+		add("c"+strconv.Itoa(i), rapid.SampledFrom(kinds).Draw(t, "kind"), true, drawValue)
 	}
 
 	body = array.NewRecordBatch(arrow.NewSchema(bodyFields, nil), bodyCols, int64(rows))
@@ -683,16 +693,13 @@ func TestBytesAppenderLimit(t *testing.T) {
 	}
 }
 
-// oneRow returns an Arrow body of one row for table a, with the two given
-// columns as $timestamp and i. It releases both.
-func oneRow(t failer, timestamp, i arrow.Array) []byte {
+// oneRow returns an Arrow body of one row, with the three given columns as
+// $table, $timestamp and i. It releases them.
+func oneRow(t failer, tableName, timestamp, i arrow.Array) []byte {
 	t.Helper()
-	tb := array.NewStringBuilder(memory.DefaultAllocator)
-	defer tb.Release()
-	tb.Append("a")
-	cols := []arrow.Array{tb.NewArray(), timestamp, i}
+	cols := []arrow.Array{tableName, timestamp, i}
 	rec := array.NewRecordBatch(arrow.NewSchema([]arrow.Field{
-		specials[0],
+		{Name: "$table", Type: tableName.DataType()},
 		{Name: "$timestamp", Type: timestamp.DataType()},
 		{Name: "i", Type: i.DataType(), Nullable: true},
 	}, nil), cols, 1)
@@ -711,8 +718,8 @@ func micros(v int64) arrow.Array {
 	return b.NewArray()
 }
 
-// numbers returns a column of the type dt from a JSON array.
-func numbers(t failer, dt arrow.DataType, values string) arrow.Array {
+// column returns a column of the type dt from a JSON array.
+func column(t failer, dt arrow.DataType, values string) arrow.Array {
 	t.Helper()
 	a, _, err := array.FromJSON(memory.DefaultAllocator, dt, strings.NewReader(values))
 	if err != nil {
@@ -721,17 +728,29 @@ func numbers(t failer, dt arrow.DataType, values string) arrow.Array {
 	return a
 }
 
-// pastTheEnd returns a dictionary column of one cell, whose index points
-// past the end of the values.
-func pastTheEnd(t failer) arrow.Array {
-	t.Helper()
-	// The null gives the values a validity bitmap, whose padding would read
-	// as null at the index.
-	values := numbers(t, arrow.PrimitiveTypes.Int64, "[1, null]")
-	defer values.Release()
-	index := numbers(t, arrow.PrimitiveTypes.Int32, "[5]")
+// dictionary returns the dictionary column of the two given columns. It
+// releases both.
+func dictionary(index, values arrow.Array) arrow.Array {
 	defer index.Release()
+	defer values.Release()
 	return array.NewDictionaryArray(&arrow.DictionaryType{IndexType: index.DataType(), ValueType: values.DataType()}, index, values)
+}
+
+// brokenValues returns an Arrow body with a dictionary column whose one text
+// value ends past its data.
+func brokenValues(t failer) []byte {
+	t.Helper()
+	text := func(s string) arrow.Array { return column(t, arrow.BinaryTypes.String, `["`+s+`"]`) }
+	body := oneRow(t, text("a"), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[0]"), text(strings.Repeat("x", 1000))))
+	// arrow-go's writer refuses such values, so the body is written whole and
+	// the end offset of the value is raised in its bytes. The metadata holds
+	// the same bytes before the offsets, so the last match is the offsets.
+	end := bytes.LastIndex(body, []byte{0, 0, 0, 0, 0xe8, 0x03, 0, 0})
+	if end < 0 {
+		t.Fatalf("the body holds no offsets [0, 1000]")
+	}
+	body[end+5] = 0x7f
+	return body
 }
 
 // TestDecodeFormatFaults checks the faults that the drawn mutations do not
@@ -742,6 +761,11 @@ func TestDecodeFormatFaults(t *testing.T) {
 	// Every case decodes under one schema of one int64 column, which is
 	// enough for a fault of the bytes or of a value's kind
 	ints := constant(arrow.NewSchema(append(append([]arrow.Field{}, specials...), arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true}), nil))
+
+	// The Arrow bodies are one valid row, which every Arrow case varies in one
+	// column
+	a := func() arrow.Array { return column(t, arrow.BinaryTypes.String, `["a"]`) }
+	int64s := func(values string) arrow.Array { return column(t, arrow.PrimitiveTypes.Int64, values) }
 
 	// The JSON bodies are built from one result of one row, which every
 	// JSON case varies in one place
@@ -770,13 +794,20 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
 		// a time past either end of the range would wrap to a wrong time.
 		// Clients store 0001-01-01 for "no date"
-		"arrow: timestamp too late":  {Arrow{}, oneRow(t, micros(math.MaxInt64), numbers(t, arrow.PrimitiveTypes.Int64, "[1]"))},
-		"arrow: timestamp too early": {Arrow{}, oneRow(t, micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), numbers(t, arrow.PrimitiveTypes.Int64, "[1]"))},
+		"arrow: timestamp too late":  {Arrow{}, oneRow(t, a(), micros(math.MaxInt64), int64s("[1]"))},
+		"arrow: timestamp too early": {Arrow{}, oneRow(t, a(), micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), int64s("[1]"))},
 		// a cast to int64 would store the upper half of uint64 as negative
 		// numbers
-		"arrow: uint64": {Arrow{}, oneRow(t, micros(0), numbers(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
-		// arrow-go panics on the value that the index points at
-		"arrow: dictionary index": {Arrow{}, oneRow(t, micros(0), pastTheEnd(t))},
+		"arrow: uint64": {Arrow{}, oneRow(t, a(), micros(0), column(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
+		// $table names a table, so it must be text
+		"arrow: $table not text": {Arrow{}, oneRow(t, int64s("[1]"), micros(0), int64s("[1]"))},
+		// the null gives the values a validity bitmap, whose padding would
+		// read as null at the index
+		"arrow: dictionary index": {Arrow{}, oneRow(t, a(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[5]"), int64s("[1, null]")))},
+		// read as unsigned, the index is 255, which 256 values have
+		"arrow: negative dictionary index": {Arrow{}, oneRow(t, a(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int8, "[-1]"), int64s("[0"+strings.Repeat(",0", 255)+"]")))},
+		// arrow-go panics when it builds the values
+		"arrow: dictionary values": {Arrow{}, brokenValues(t)},
 		// the standard library's parse error surfaces as the body's fault
 		"json: not json": {JSON{}, []byte(`{"columns":`)},
 		// the body is one result or an array of results
