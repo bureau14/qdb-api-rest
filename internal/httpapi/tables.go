@@ -45,7 +45,7 @@ type createTableRequest struct {
 var errNoShardSize = errors.New("shard_size is required, in milliseconds")
 
 // decodeCreateTable checks the body's shape and the range of shard_size.
-// The code that consumes the names and the column types validates them.
+// The C API validates the names, and internal/qdb the column types.
 func decodeCreateTable(body []byte) (createTableRequest, error) {
 	var req createTableRequest
 	if err := json.Unmarshal(body, &req); err != nil {
