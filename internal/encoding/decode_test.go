@@ -3,9 +3,10 @@
 // and checks that the decoder returns the batches that were drawn. The
 // fault property draws one mutation of that body and checks that the
 // decoder refuses it. The interleaved property shuffles the tables' rows
-// through the stream encoder. The cast property draws an Arrow body in
-// every type the decoder converts. The faults that the drawn mutations do
-// not reach are one short table per format.
+// through the stream encoder. The cast property writes Arrow columns in the
+// types that the decoder converts, and checks that the values come back
+// unchanged. The faults that the drawn mutations do not reach are rows of
+// one table.
 package encoding
 
 import (
@@ -414,8 +415,9 @@ func TestDecodeInterleaved(t *testing.T) {
 	}
 }
 
-// kind is one of the reader's types with the types that are cast to it, the
-// reader's own type among them.
+// kind groups the types that a client can send for one column type. reader is
+// the type in which the table reader answers such a column, and the decoder
+// casts each of types to it. types contains reader too.
 type kind struct {
 	reader arrow.DataType
 	types  []arrow.DataType
@@ -434,6 +436,7 @@ var (
 		texts,
 		timestamps,
 		{arrow.BinaryTypes.Binary, []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView}},
+		// The decoder refuses uint64, whose upper half does not fit in an int64.
 		{arrow.PrimitiveTypes.Int64, []arrow.DataType{
 			arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
 			arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32,
@@ -458,8 +461,8 @@ func drawType(t *rapid.T, types []arrow.DataType) arrow.DataType {
 // appendWant appends one drawn value to a column of the reader's type.
 type appendWant func(want array.Builder)
 
-// appendDrawn draws a value, appends it to src, and returns the function
-// that appends the same value, as to gives it, to the reader's column.
+// appendDrawn draws a value and appends it to src. The function it returns
+// converts the same value with to and appends it to the expected column.
 func appendDrawn[N, W any](t *rapid.T, gen *rapid.Generator[N], src interface{ Append(N) }, to func(N) W) appendWant {
 	v := gen.Draw(t, "value")
 	src.Append(v)
@@ -480,7 +483,8 @@ func appendDrawnFloat16(t *rapid.T, src *array.Float16Builder) appendWant {
 	var n float16.Num
 	var want float64
 	if rapid.Bool().Draw(t, "subnormal") {
-		// A subnormal is its fraction k times 2^-24.
+		// The cast converts a subnormal in a branch of its own, because
+		// arrow-go reads one wrong. Its value is its fraction k times 2^-24.
 		k := rapid.Uint16Range(1, 0x3ff).Draw(t, "fraction")
 		n, want = float16.FromBits(k), float64(k)*0x1p-24
 		if rapid.Bool().Draw(t, "negative") {
@@ -608,6 +612,8 @@ func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
 		src, reader := drawColumn(t, k, rows, nullable, value)
 		t.Cleanup(src.Release)
 		t.Cleanup(reader.Release)
+		// The decoder looks at the cells and not at the Nullable flag, so every
+		// field sets it.
 		bodyFields = append(bodyFields, arrow.Field{Name: name, Type: src.DataType(), Nullable: true})
 		bodyCols = append(bodyCols, src)
 		// The decoder drops $table from its batch.
@@ -640,8 +646,8 @@ func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
 // decodes to the same values in the reader's types, nulls included.
 func TestDecodeCast(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		// Each value is drawn once and appended twice, to a column of the drawn
-		// type and to one of the reader's type.
+		// The body and the expected batch are built side by side from the same
+		// drawn values.
 		//
 		// 1. We draw the body's columns and the batch they must decode to.
 		// 2. We encode the body cut in two at a drawn row, so that a
@@ -750,12 +756,14 @@ func brokenValues(t failer) []byte {
 	if offsets < 0 {
 		t.Fatalf("the body holds no offsets [0, 1000]")
 	}
+	// The end offset is the second of the two int32 values. This is its second
+	// byte, so the end moves from 1000 to 32744, past the 1000 bytes of data.
 	body[offsets+5] = 0x7f
 	return body
 }
 
 // TestDecodeFormatFaults checks the faults that the drawn mutations do not
-// reach, one short table per format: bytes that are not the format, a
+// reach, each as a row for one format: bytes that are not the format, a
 // fraction in an int64 column, a value of the wrong JSON kind, a columnar
 // JSON body of the wrong shape, and an Arrow column that cannot be cast.
 func TestDecodeFormatFaults(t *testing.T) {
@@ -763,7 +771,7 @@ func TestDecodeFormatFaults(t *testing.T) {
 	// enough for a fault of the bytes or of a value's kind
 	ints := constant(arrow.NewSchema(append(append([]arrow.Field{}, specials...), arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true}), nil))
 
-	// The Arrow bodies are one valid row, which every Arrow case varies in one
+	// The two columns that an Arrow case takes where its fault is in another
 	// column
 	tableName := func() arrow.Array { return column(t, arrow.BinaryTypes.String, `["a"]`) }
 	int64s := func(values string) arrow.Array { return column(t, arrow.PrimitiveTypes.Int64, values) }
@@ -793,7 +801,8 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"ndjson: number in a string":  {NDJSON{}, []byte(`{"$table":"a","$timestamp":0,"i":1}` + "\n")},
 		// the IPC reader refuses what is not a stream when it reads the schema
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
-		// a time past either end of the range would wrap to a wrong time. The
+		// a time outside the range of 64-bit nanoseconds, which ends in the
+		// years 1677 and 2262, would wrap to a wrong time. The
 		// late one is a boundary that a generator would rarely draw, and
 		// clients store 0001-01-01 for "no date"
 		"arrow: timestamp too late":  {Arrow{}, oneRow(t, tableName(), micros(math.MaxInt64), int64s("[1]"))},
@@ -803,12 +812,15 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"arrow: uint64": {Arrow{}, oneRow(t, tableName(), micros(0), column(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
 		// $table names a table, so it must be text
 		"arrow: $table not text": {Arrow{}, oneRow(t, int64s("[1]"), micros(0), int64s("[1]"))},
-		// the null gives the values a validity bitmap, whose padding would
-		// read as null at the index
+		// the null gives the values a validity bitmap, and arrow-go reads its
+		// padding as null at index 5. Without a check of the bounds the cell
+		// would be stored as null
 		"arrow: dictionary index": {Arrow{}, oneRow(t, tableName(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[5]"), int64s("[1, null]")))},
-		// read as unsigned, the index is 255, which 256 values have
+		// arrow-go reads the int8 index -1 as 255, and a dictionary of 256
+		// values has a value there
 		"arrow: negative dictionary index": {Arrow{}, oneRow(t, tableName(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int8, "[-1]"), int64s("[0"+strings.Repeat(",0", 255)+"]")))},
-		// arrow-go panics when it builds the values
+		// arrow-go panics when it builds the values, and the decoder recovers
+		// and answers the body's fault
 		"arrow: dictionary values": {Arrow{}, brokenValues(t)},
 		// the standard library's parse error surfaces as the body's fault
 		"json: not json": {JSON{}, []byte(`{"columns":`)},
