@@ -474,9 +474,9 @@ func widen[N int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | float32 | 
 // keep returns the value as it is.
 func keep[V any](v V) V { return v }
 
-// drawHalf draws a float16 and appends it to src. The expected value comes
+// appendDrawnFloat16 draws a float16 and appends it to src. The expected value comes
 // from the integer the float16 is built from.
-func drawHalf(t *rapid.T, src *array.Float16Builder) appendWant {
+func appendDrawnFloat16(t *rapid.T, src *array.Float16Builder) appendWant {
 	var n float16.Num
 	var want float64
 	if rapid.Bool().Draw(t, "subnormal") {
@@ -495,8 +495,8 @@ func drawHalf(t *rapid.T, src *array.Float16Builder) appendWant {
 	return func(b array.Builder) { b.(*array.Float64Builder).Append(want) }
 }
 
-// drawValue draws a value of src's type and appends it to src.
-func drawValue(t *rapid.T, src array.Builder) appendWant {
+// appendDrawnValue draws a value of src's type and appends it to src.
+func appendDrawnValue(t *rapid.T, src array.Builder) appendWant {
 	switch b := src.(type) {
 	case *array.Int8Builder:
 		return appendDrawn(t, rapid.Int8(), b, widen[int8, int64])
@@ -513,7 +513,7 @@ func drawValue(t *rapid.T, src array.Builder) appendWant {
 	case *array.Uint32Builder:
 		return appendDrawn(t, rapid.Uint32(), b, widen[uint32, int64])
 	case *array.Float16Builder:
-		return drawHalf(t, b)
+		return appendDrawnFloat16(t, b)
 	case *array.Float32Builder:
 		return appendDrawn(t, rapid.Float32(), b, widen[float32, float64])
 	case *array.Float64Builder:
@@ -530,7 +530,7 @@ func drawValue(t *rapid.T, src array.Builder) appendWant {
 	case interface{ Append([]byte) }:
 		return appendDrawn(t, rapid.SliceOf(rapid.Byte()), b, keep[[]byte])
 	}
-	t.Fatalf("drawValue: %s", src.Type())
+	t.Fatalf("appendDrawnValue: %s", src.Type())
 	return nil
 }
 
@@ -619,13 +619,14 @@ func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
 
 	// Every row names the same table, and neither $table nor $timestamp may
 	// be null.
-	add("$table", texts, false, func(_ *rapid.T, b array.Builder) appendWant {
+	const required, nullable = false, true
+	add("$table", texts, required, func(_ *rapid.T, b array.Builder) appendWant {
 		b.(interface{ Append(string) }).Append("a")
 		return func(want array.Builder) { want.(*array.StringBuilder).Append("a") }
 	})
-	add("$timestamp", timestamps, false, drawValue)
+	add("$timestamp", timestamps, required, appendDrawnValue)
 	for i := range rapid.IntRange(1, 5).Draw(t, "columns") {
-		add("c"+strconv.Itoa(i), rapid.SampledFrom(kinds).Draw(t, "kind"), true, drawValue)
+		add("c"+strconv.Itoa(i), rapid.SampledFrom(kinds).Draw(t, "kind"), nullable, appendDrawnValue)
 	}
 
 	body = array.NewRecordBatch(arrow.NewSchema(bodyFields, nil), bodyCols, int64(rows))
@@ -764,7 +765,7 @@ func TestDecodeFormatFaults(t *testing.T) {
 
 	// The Arrow bodies are one valid row, which every Arrow case varies in one
 	// column
-	a := func() arrow.Array { return column(t, arrow.BinaryTypes.String, `["a"]`) }
+	tableName := func() arrow.Array { return column(t, arrow.BinaryTypes.String, `["a"]`) }
 	int64s := func(values string) arrow.Array { return column(t, arrow.PrimitiveTypes.Int64, values) }
 
 	// The JSON bodies are built from one result of one row, which every
@@ -792,20 +793,21 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"ndjson: number in a string":  {NDJSON{}, []byte(`{"$table":"a","$timestamp":0,"i":1}` + "\n")},
 		// the IPC reader refuses what is not a stream when it reads the schema
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
-		// a time past either end of the range would wrap to a wrong time.
-		// Clients store 0001-01-01 for "no date"
-		"arrow: timestamp too late":  {Arrow{}, oneRow(t, a(), micros(math.MaxInt64), int64s("[1]"))},
-		"arrow: timestamp too early": {Arrow{}, oneRow(t, a(), micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), int64s("[1]"))},
+		// a time past either end of the range would wrap to a wrong time. The
+		// late one is a boundary that a generator would rarely draw, and
+		// clients store 0001-01-01 for "no date"
+		"arrow: timestamp too late":  {Arrow{}, oneRow(t, tableName(), micros(math.MaxInt64), int64s("[1]"))},
+		"arrow: timestamp too early": {Arrow{}, oneRow(t, tableName(), micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), int64s("[1]"))},
 		// a cast to int64 would store the upper half of uint64 as negative
 		// numbers
-		"arrow: uint64": {Arrow{}, oneRow(t, a(), micros(0), column(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
+		"arrow: uint64": {Arrow{}, oneRow(t, tableName(), micros(0), column(t, arrow.PrimitiveTypes.Uint64, "[1]"))},
 		// $table names a table, so it must be text
 		"arrow: $table not text": {Arrow{}, oneRow(t, int64s("[1]"), micros(0), int64s("[1]"))},
 		// the null gives the values a validity bitmap, whose padding would
 		// read as null at the index
-		"arrow: dictionary index": {Arrow{}, oneRow(t, a(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[5]"), int64s("[1, null]")))},
+		"arrow: dictionary index": {Arrow{}, oneRow(t, tableName(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[5]"), int64s("[1, null]")))},
 		// read as unsigned, the index is 255, which 256 values have
-		"arrow: negative dictionary index": {Arrow{}, oneRow(t, a(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int8, "[-1]"), int64s("[0"+strings.Repeat(",0", 255)+"]")))},
+		"arrow: negative dictionary index": {Arrow{}, oneRow(t, tableName(), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int8, "[-1]"), int64s("[0"+strings.Repeat(",0", 255)+"]")))},
 		// arrow-go panics when it builds the values
 		"arrow: dictionary values": {Arrow{}, brokenValues(t)},
 		// the standard library's parse error surfaces as the body's fault
