@@ -9,9 +9,9 @@ import (
 // TestSpillDirectoryIsPerUser checks that two users get the same spill
 // directory only when both their cluster URI and their username are the same.
 func TestSpillDirectoryIsPerUser(t *testing.T) {
-	// The few short strings over four characters draw equal pairs often. They
-	// also draw different pairs that join to one text, such as "a b", "" and
-	// "a", "b ".
+	// The generator draws at most three characters from an alphabet of four, so
+	// equal pairs come up often. It also draws different pairs that join to
+	// one text, such as "a b", "" and "a", "b ".
 	part := rapid.StringOfN(rapid.SampledFrom([]rune(`ab "`)), 0, 3, -1)
 	rapid.Check(t, func(t *rapid.T) {
 		uri, otherURI := part.Draw(t, "uri"), part.Draw(t, "other uri")
