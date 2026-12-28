@@ -45,7 +45,7 @@ type createTableRequest struct {
 var errNoShardSize = errors.New("shard_size is required, in milliseconds")
 
 // decodeCreateTable checks the body's shape and the range of shard_size.
-// The C API validates the names, and internal/qdb the column types.
+// The C API validates the names, and internal/qdb validates the column types.
 func decodeCreateTable(body []byte) (createTableRequest, error) {
 	var req createTableRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -54,8 +54,8 @@ func decodeCreateTable(body []byte) (createTableRequest, error) {
 	switch {
 	case req.ShardSize == nil:
 		return req, errNoShardSize
-	// The C API refuses a size below 1 too, but a large negative one wraps to
-	// a valid size in shard before the C API sees it.
+	// The C API refuses a size below 1 too, but a large negative one can wrap
+	// to a valid size in shard before the C API sees it.
 	case *req.ShardSize < 1 || *req.ShardSize > maxShardSize:
 		return req, fmt.Errorf("shard_size %d: want a whole number of milliseconds from 1 to %d", *req.ShardSize, maxShardSize)
 	}
