@@ -44,9 +44,8 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    DuckDB library modules are replaced by stubs so that a re-vendor
    does not commit them (`third_party/AGENTS.md`).
 3. **The DuckDB release is pinned in pairs.** The qdb-duck DuckDB
-   submodule and the go-duckdb tag name the same release. Today that
-   is 2.0.1, so go-duckdb is taken from the tag line that bundles it,
-   and the next bump moves both.
+   submodule and the go-duckdb tag name the same release. Today both
+   name 2.0.1, and the next bump moves both.
 4. **FreeBSD is coverage, not a release target.** FreeBSD links
    `libduckdb_bundle.a` next to the shared `libqdb_api.so`, and the
    route and the round trip's sql step behave the same on all eight
@@ -77,8 +76,10 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    - An empty spill directory disables spilling. A size cap of 0 leaves the
      cap to DuckDB, which stops at 90% of the disk space that is free when
      the instance first spills (owner, 2026-12-28). One query can still fill
-     a disk that is more than half full, because DuckDB also counts the
-     space that only root may use.
+     the disk, because DuckDB counts the space that only root may use as
+     free. ext4 reserves 5% of a disk for root by default. On a disk that is
+     more than half full, that is more than the tenth of the free space that
+     DuckDB leaves.
    - The server gives each user's instance a subdirectory of the spill
      directory as DuckDB's `temp_directory`. DuckDB adds that directory to
      the filesystem allowlist when external access goes off, and refuses to
