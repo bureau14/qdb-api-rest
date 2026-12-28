@@ -171,7 +171,8 @@ func userSpillDirectory(root, clusterURI, username string) string {
 	// Servers of different clusters can share one root, and one username can
 	// be two people there. Both parts are quoted, so that no two pairs give
 	// one text. The username is empty for every user of a cluster without
-	// security, where a name proves nothing.
+	// security, where a name proves nothing. Their instances can share the
+	// directory, because DuckDB puts the instance in each spill file's name.
 	id := fmt.Sprintf("%q %q", clusterURI, username)
 	// A username can hold characters that a path cannot.
 	return filepath.Join(root, fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
@@ -189,8 +190,8 @@ func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Cre
 	//     client SQL read and write in the directory it spills to, so one
 	//     directory for everyone would show each user what the others spilled.
 	//  2. The connector applies the local engine settings before any attach.
-	//  3. The setup connection leaves the catalog and the policy in place for
-	//     later connections.
+	//  3. The setup connection leaves the catalog and the restrictions on
+	//     client SQL in place for later connections.
 	//  4. If setup fails after the attach, closing the connector also releases
 	//     the catalog's sessions.
 
@@ -200,8 +201,9 @@ func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Cre
 		// DuckDB creates the user's directory but not the levels above it. The
 		// error is dropped, because a query that does not spill needs no
 		// directory, and the query that does fails with DuckDB's own error. The
-		// mode keeps other accounts of the host out, because DuckDB creates the
-		// user's directory with 0755.
+		// mode keeps other accounts of the host out of a directory we create,
+		// because DuckDB creates the user's directory with 0755. A directory
+		// that exists keeps the mode its operator gave it.
 		_ = os.MkdirAll(duck.SpillDirectory, 0o700)
 		duck.SpillDirectory = userSpillDirectory(duck.SpillDirectory, cluster.URI, c.Username)
 	}
@@ -212,7 +214,7 @@ func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Cre
 	if err != nil {
 		return nil, err
 	}
-	// 3. leave the catalog and the policy in place
+	// 3. leave the catalog and the restrictions in place
 	if err := attach(ctx, connector, settingsOf(duck.Quasar, cluster), c); err != nil {
 		// 4. close the connector
 		return nil, errors.Join(err, connector.Close())
