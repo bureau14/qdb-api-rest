@@ -81,11 +81,13 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
      user's subdirectory and nowhere else. The spill cap does not count
      files that `COPY` writes there.
    - The subdirectory's name is a hash of the cluster URI and the username.
-     A user gets the same name after a restart, so that DuckDB can clean up
-     after a crash. It removes the files of a crashed process, but only from
-     the directory it spills to itself. DuckDB does not remove them when the new process has the crashed one's process id, as
-     in a container, or when the cluster URI changed. The server has no
-     cleanup of its own for these cases. A disk that fills with such files
+     A user gets the same name after a restart, because DuckDB looks for the
+     files of a crashed process only in the directory it spills to. Such
+     files stay when the new process has the crashed one's process id, as in
+     a container, because DuckDB then takes them for files in use. They also
+     stay when the cluster URI changed, because the user then spills to
+     another subdirectory. The server has no cleanup of its own for these
+     cases. A disk that fills with such files
      would be the reason to add one.
    - On a cluster without security all users share one subdirectory, because
      such a cluster accepts any name at login.
