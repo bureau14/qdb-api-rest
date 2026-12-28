@@ -198,8 +198,9 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   handler adds the rows to the format's row total under direction
   `out`. The ingest adds its pushed rows under the request's format and
   direction `in`.
-- `Accept` is matched by media type alone. The first listed match wins,
-  and JSON is the default. `q` weights are not read.
+- `Accept` is matched by media type. The first listed match that the
+  client does not rule out with `q=0` wins, JSON is the default, and no
+  other weight is read. `parseAccept` reads it and `Accept-Encoding`.
 - `GET /metrics` serves the registry the request context carries
   (`observe.MetricsFrom`), built per scrape through the client's
   handler, when `observability.metrics.enabled` is true; off, the route is not
@@ -233,8 +234,8 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   The entry point places the signal (`cmd/qdb_rest/AGENTS.md`), and the
   Flight server does not, because no Flight call reads it.
 - Compression follows ADR-0012. `Accept-Encoding` is read in the
-  client's order, the first of `gzip`, `zstd` and `identity` wins, and
-  `q` is not read. The writer holds the status back until the first body
+  client's order, and the first of `gzip`, `zstd` and `identity` that is
+  not ruled out with `q=0` wins. The writer holds the status back until the first body
   byte, then labels and compresses, so a bodiless status goes out bare
   and a problem body compresses like a result. The writer closes its
   compressor only when the handler returns, so a response whose handler

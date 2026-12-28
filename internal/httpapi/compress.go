@@ -19,18 +19,13 @@ const (
 	zstdCoding     coding = "zstd"
 )
 
-// negotiateCoding picks the content coding for an Accept-Encoding
-// header. It reads the listed codings in order, and the first one this
-// server produces wins. An absent header, no match and identity itself
-// all mean identity, because the server never compresses uninvited. It
-// does not read q weights, because a client that wants a coding names
-// it, as negotiate does for Accept.
+// negotiateCoding picks the content coding for an Accept-Encoding header:
+// the first acceptable coding that this server produces. An absent header,
+// no match and identity itself all mean identity, because the server never
+// compresses uninvited.
 func negotiateCoding(acceptEncoding string) coding {
-	for tok := range strings.SplitSeq(acceptEncoding, ",") {
-		// The coding name ends at the parameters (q included), which are
-		// not read. Codings are case-insensitive on the wire.
-		name, _, _ := strings.Cut(tok, ";")
-		switch c := coding(strings.ToLower(strings.TrimSpace(name))); c {
+	for _, name := range parseAccept(acceptEncoding) {
+		switch c := coding(name); c {
 		case gzipCoding, zstdCoding, identityCoding:
 			return c
 		}

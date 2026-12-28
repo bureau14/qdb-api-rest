@@ -306,9 +306,10 @@ specification.
   `data`, `name`, `type`, and an empty table name is omitted.
 - A query whose text begins with `#sql` runs on DuckDB as it does on v2
   (owner, 2026-11-05).
-- Both endpoints compress as the v2 routes do: `Accept-Encoding` is read
-  in the client's order, the first of `gzip`, `zstd` and `identity` wins,
-  case-insensitive, `q` unread, and nothing is forced (ADR-0012). The
+- Both endpoints compress as the v2 routes do. `Accept-Encoding` is read
+  in the client's order and without regard to case. The first of `gzip`,
+  `zstd` and `identity` that the client lists and does not rule out with
+  `q=0` wins, and nothing is forced (ADR-0012). The
   old server gzipped when the header contained the bytes `gzip` anywhere
   and knew no zstd (owner, 2026-11-07).
 - Column types: `blob | double | int64 | string | timestamp | none`. A

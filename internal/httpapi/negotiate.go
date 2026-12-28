@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"mime"
+	"strconv"
 	"strings"
 
 	"github.com/bureau14/qdb-api-rest/internal/encoding"
@@ -15,18 +16,36 @@ var encoders = map[string]encoding.Encoder{
 	encoding.ArrowContentType:  encoding.Arrow{},
 }
 
-// negotiate picks the encoder for an Accept header. It reads the listed
-// media ranges in order, and the first one an encoder matches wins. */*,
-// an absent header and no match all mean JSON. It does not read q
-// weights, because a client that wants a format names it.
-func negotiate(accept string) encoding.Encoder {
-	for rng := range strings.SplitSeq(accept, ",") {
-		// ParseMediaType lowercases the type and strips its parameters
-		// (q included), so the lookup is by media type alone.
-		mt, _, err := mime.ParseMediaType(strings.TrimSpace(rng))
+// parseAccept returns the names an Accept or Accept-Encoding header lists,
+// in lower case and in the client's order. It leaves out a name the client
+// rules out with a weight of zero, and an entry that does not parse.
+func parseAccept(header string) []string {
+	var names []string
+	for entry := range strings.SplitSeq(header, ",") {
+		// A content coding such as gzip has no slash, and ParseMediaType
+		// accepts a name without one.
+		name, params, err := mime.ParseMediaType(entry)
+		// ParseMediaType can return the name beside the error, but the weight
+		// behind the fault could be a refusal, as in gzip;q=0;foo.
 		if err != nil {
 			continue
 		}
+		// Zero is the one weight that is read, because RFC 9110 gives it the
+		// meaning "not acceptable". An absent weight does not parse as a
+		// number and rules nothing out.
+		if q, err := strconv.ParseFloat(params["q"], 64); err == nil && q == 0 {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// negotiate picks the encoder for an Accept header: the first acceptable
+// media type that an encoder writes. */*, an absent header and no match all
+// mean JSON.
+func negotiate(accept string) encoding.Encoder {
+	for _, mt := range parseAccept(accept) {
 		if e, ok := encoders[mt]; ok {
 			return e
 		}

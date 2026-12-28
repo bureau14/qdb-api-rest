@@ -18,11 +18,11 @@ vendored bytes.
 ## Decision
 
 1. **`Accept-Encoding` selects the coding**: `gzip`, `zstd` or
-   `identity`. The listed codings are read in the client's order and
-   the first one the server produces wins. An absent header, no match
-   and `identity` all mean identity. `q` weights are not read, because
-   a client that wants a coding names it, which is the rule `Accept`
-   follows (ADR-0010).
+   `identity`. The listed codings are read in the client's order, and
+   the first one that the server produces and the client does not rule
+   out wins. A weight of zero rules a coding out, and no other weight is
+   read, which is the rule `Accept` follows (ADR-0010). An absent header,
+   no match and `identity` all mean identity.
 2. **Compression is a writer below the encoders**, applied per route
    like the bearer middleware, to the login and the query. The probes
    stay outside, because their bodies are empty. The encoders are
@@ -56,7 +56,7 @@ vendored bytes.
 | Alternative                          | Why not                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------ |
 | Server preference (zstd over gzip)   | one negotiation rule for `Accept` and `Accept-Encoding`, and curl's order picks gzip |
-| `q` weights                          | not read for `Accept` either, and a client names what it wants                       |
+| Ranking by `q` weights               | the client's order already decides, for `Accept` too                                 |
 | Library default levels; a level knob | CPU per byte is the gateway's cost, and no client has asked for a knob               |
 | A `sync.Pool` of compressors         | package-level state for an allocation the bench has not measured                     |
 | Compressing the mux, probes included | an empty probe body under `Content-Encoding` is an empty frame nobody asked for      |
