@@ -62,11 +62,16 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   are `ErrInvalidRows`. The `type` member is parsed and not checked, because the reader's
   schema types the batch. A cell reads as an NDJSON cell,
   through the `jsonTable` both decoders share.
-- The Arrow decoder reads an IPC stream of any batch count. The body's
-  columns are picked by name, and a body column's type must equal the
-  reader's type for that name. There is no cast, because the binding
-  refuses what a cast would take. A dictionary-encoded or null `$table`
-  is `ErrInvalidRows`.
+- The Arrow decoder reads an IPC stream of any batch count and picks the
+  body's columns by name. `castBatch` casts each batch to the reader's
+  types before the decoder reads it. It converts every type that fits a
+  reader's type of the same kind without loss, and `targetType` lists
+  them (owner, 2026-12-28). The target depends on the type alone and not
+  on the table, so one cast serves every table of a body. A conversion
+  that needs the table's column, such as an integer into a double or a
+  column of the null type, is therefore refused. A null `$table` is
+  `ErrInvalidRows`. arrow-go's `compute` package was rejected for the
+  cast, because it would vendor thrift and brotli.
 - Every encoder checks the ctx once per batch. A batch the server sends
   is at most `model.MaxBatchSize` rows, because `query.Stream` rebatches
   every result before it reaches an encoder. A ctx check every

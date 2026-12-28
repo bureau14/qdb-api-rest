@@ -82,29 +82,28 @@ type arrowTable struct {
 
 // newArrowTable types the body's columns by the table's schema:
 // $timestamp first, then the body's data columns in their order. A name
-// the table lacks, and a body column whose type differs from the
-// reader's, are ErrInvalidRows. The tables of one body agree in type
-// without a check between them, because every table is checked against
-// the same body columns. The error of schemaOf passes through as is.
+// the table lacks, and a body column of another kind than the table's,
+// are ErrInvalidRows. The error of schemaOf passes through as is.
 func newArrowTable(name string, body *arrow.Schema, schemaOf model.SchemaOf) (*arrowTable, error) {
 	// The batch carries the reader's types, so its fields come from the
-	// reader's schema. Each table is checked against the body's columns,
-	// so no check against the previous table is needed:
+	// reader's schema.
 	//
-	//  1. look the table up through schemaOf, and pass its error as is;
-	//  2. pick $timestamp and the body's data columns from the reader's
-	//     schema by name. A name the table lacks is the body's fault;
-	//  3. check that each body column has the reader's type.
-	//     arrow.TypeEqual does not see the reader's max_width metadata;
-	//  4. build the batch's schema from the reader's fields, in that order.
+	// 1. We look the table up through schemaOf.
+	// 2. We pick $timestamp and the body's data columns from the reader's
+	//    schema by name. A name the table lacks is the body's fault.
+	// 3. We check that each body column has the reader's type. Every table
+	//    is checked against the same body columns, so the tables of one body
+	//    agree in type without a check between them.
+	// 4. We build the batch's schema from the reader's fields, in that
+	//    order.
 
-	// 1. the table's schema
+	// 1. look the table up
 	schema, err := schemaOf(name)
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. the fields, by name: $timestamp, then the body's data columns.
+	// 2. pick the fields
 	// checkArrowHeader has proven $timestamp present in the body.
 	bodyFields := []int{body.FieldIndices("$timestamp")[0]}
 	for i, f := range body.Fields() {
@@ -119,17 +118,16 @@ func newArrowTable(name string, body *arrow.Schema, schemaOf model.SchemaOf) (*a
 		if idx == nil {
 			return nil, fmt.Errorf("%w: table %s has no column %s", ErrInvalidRows, name, f.Name)
 		}
-		// 3. the body's type is the reader's type. A cast (timestamp[us]
-		// into [ns], large_utf8 into utf8) was rejected, because the binding
-		// refuses what the cast would take, and a conversion layer is more
-		// code than the rule.
+		// 3. check each type
+		// arrow.TypeEqual does not compare field metadata, so the reader's
+		// max_width does not count.
 		if want := schema.Field(idx[0]); !arrow.TypeEqual(f.Type, want.Type) {
 			return nil, fmt.Errorf("%w: column %s has type %s, the table's is %s", ErrInvalidRows, f.Name, f.Type, want.Type)
 		}
 		fields[k] = schema.Field(idx[0])
 	}
 
-	// 4. the reader's fields
+	// 4. build the schema
 	return &arrowTable{name: name, schema: arrow.NewSchema(fields, nil), fields: bodyFields}, nil
 }
 
@@ -212,9 +210,8 @@ type arrowHeader struct {
 	table, timestamp int
 }
 
-// checkArrowHeader checks the stream's schema: $table is a utf8 column
-// and $timestamp is present. A dictionary-encoded $table is refused,
-// because no client sends one yet and the rule is one line to lift.
+// checkArrowHeader checks the stream's schema, already in the reader's
+// types: $table is a utf8 column and $timestamp is present.
 func checkArrowHeader(schema *arrow.Schema) (arrowHeader, error) {
 	table, timestamp := schema.FieldIndices("$table"), schema.FieldIndices("$timestamp")
 	switch {
@@ -245,23 +242,23 @@ func checkIndex(rec arrow.RecordBatch, timestamp int, offset int64) error {
 	return nil
 }
 
-// Decode implements Decoder. The body is an Arrow IPC stream in this
-// encoder's dialect: one schema naming $table, $timestamp and the data
-// columns in any order, in the reader's types, and any number of record
-// batches.
+// Decode implements Decoder. The body is an Arrow IPC stream: one schema
+// that names $table, $timestamp and the data columns in any order, and
+// any number of record batches. A column has the reader's type, or one of
+// the same kind that converts to it without loss.
 func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) ([]model.TableBatch, error) {
 	// The decoder reads the stream batch by batch and slices each batch
 	// into runs of one table, so a body of any batch count costs one copy
-	// per table. The steps are those of CSV.Decode, over batches:
+	// per table, and one more for each column that is cast.
 	//
-	//  1. open the reader, which reads the schema. A body that is not a
-	//     stream, or whose schema names no $table or $timestamp, is the
-	//     body's fault;
-	//  2. check each batch for a null index and split it into runs. A
-	//     table seen for the first time is typed through schemaOf against
-	//     the body's schema. Every run is kept as a retained slice,
-	//     because the reader releases the batch when it reads the next;
-	//  3. at the end every table becomes one batch, in first-seen order.
+	// 1. We open the reader and cast the schema to the reader's types. A
+	//    body that is not a stream, or whose schema names no $table or
+	//    $timestamp, is the body's fault.
+	// 2. We cast each batch before anything reads it, so every later check
+	//    sees the reader's types only.
+	// 3. We check the batch for a null index and split it into runs. A
+	//    table seen for the first time is typed through schemaOf.
+	// 4. At the end every table becomes one batch, in first-seen order.
 	tables := map[string]*arrowTable{}
 	var order []*arrowTable
 	release := func() {
@@ -270,7 +267,7 @@ func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) (
 		}
 	}
 
-	// 1. the reader and the schema
+	// 1. open the reader
 	rd, err := ipc.NewReader(r)
 	if err != nil {
 		// Both error chains stay reachable. The sentinel decides the status,
@@ -278,12 +275,13 @@ func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) (
 		return nil, fmt.Errorf("%w: stream: %w", ErrInvalidRows, err)
 	}
 	defer rd.Release()
-	h, err := checkArrowHeader(rd.Schema())
+	schema := castSchema(rd.Schema())
+	h, err := checkArrowHeader(schema)
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. the batches, each split into runs
+	// 2. cast each batch
 	rows := int64(0)
 	for rd.Next() {
 		// A client that left is noticed at the batch boundary, as the
@@ -292,18 +290,25 @@ func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) (
 			release()
 			return nil, err
 		}
-		rec := rd.RecordBatch()
+		rec, err := castBatch(rd.RecordBatch(), schema, rows)
+		if err != nil {
+			release()
+			return nil, err
+		}
+
+		// 3. check and split
 		if err := checkIndex(rec, h.timestamp, rows); err != nil {
+			rec.Release()
 			release()
 			return nil, err
 		}
 		// The callback returns a fault of the body or the error of schemaOf,
 		// and both are already in the form the caller classifies.
-		err := splitRuns(rec, h.table, rows, func(name string, i, j int64) error {
+		err = splitRuns(rec, h.table, rows, func(name string, i, j int64) error {
 			t, ok := tables[name]
 			if !ok {
 				var err error
-				if t, err = newArrowTable(name, rd.Schema(), schemaOf); err != nil {
+				if t, err = newArrowTable(name, schema, schemaOf); err != nil {
 					return err
 				}
 				tables[name] = t
@@ -312,18 +317,20 @@ func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) (
 			t.add(rec, i, j)
 			return nil
 		})
+		rows += rec.NumRows()
+		// The runs hold references of their own to the columns.
+		rec.Release()
 		if err != nil {
 			release()
 			return nil, err
 		}
-		rows += rec.NumRows()
 	}
 	if err := rd.Err(); err != nil {
 		release()
 		return nil, fmt.Errorf("%w: batch at row %d: %w", ErrInvalidRows, rows+1, err)
 	}
 
-	// 3. one batch per table
+	// 4. one batch per table
 	out := make([]model.TableBatch, 0, len(order))
 	for _, t := range order {
 		b, err := t.batch()

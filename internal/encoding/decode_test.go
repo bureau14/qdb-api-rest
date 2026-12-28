@@ -411,32 +411,12 @@ func TestDecodeInterleaved(t *testing.T) {
 
 // TestDecodeFormatFaults checks the faults a batch cannot express, one
 // short table per format: bytes that are not the format, a fraction in
-// an int64 column, a value of the wrong JSON kind, a dictionary-encoded
-// $table, and a columnar JSON body of the wrong shape.
+// an int64 column, a value of the wrong JSON kind, and a columnar JSON
+// body of the wrong shape.
 func TestDecodeFormatFaults(t *testing.T) {
 	// Every case decodes under one schema of one int64 column, which is
 	// enough for a fault of the bytes or of a value's kind
 	ints := constant(arrow.NewSchema(append(append([]arrow.Field{}, specials...), arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true}), nil))
-
-	// The Arrow body is built by hand, because no encoder of this package
-	// writes a dictionary-encoded column. It holds a dictionary $table
-	// over one row, which the decoder refuses before it reads any batch
-	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-	tb := array.NewDictionaryBuilder(memory.DefaultAllocator, dict).(*array.BinaryDictionaryBuilder)
-	defer tb.Release()
-	if err := tb.AppendString("a"); err != nil {
-		t.Fatal(err)
-	}
-	ts := array.NewTimestampBuilder(memory.DefaultAllocator, specials[1].Type.(*arrow.TimestampType))
-	defer ts.Release()
-	ts.Append(0)
-	cols := []arrow.Array{tb.NewArray(), ts.NewArray()}
-	rec := array.NewRecordBatch(arrow.NewSchema([]arrow.Field{{Name: "$table", Type: dict}, specials[1]}, nil), cols, 1)
-	for _, c := range cols {
-		c.Release()
-	}
-	defer rec.Release()
-	dictionaryTable := ipcStream(t, rec)
 
 	// The JSON bodies are built from one result of one row, which every
 	// JSON case varies in one place
@@ -463,9 +443,6 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"ndjson: number in a string":  {NDJSON{}, []byte(`{"$table":"a","$timestamp":0,"i":1}` + "\n")},
 		// the IPC reader refuses what is not a stream when it reads the schema
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
-		// $table must be a plain utf8 column, so the dictionary form is
-		// refused (internal/encoding/AGENTS.md, The seam)
-		"arrow: dictionary $table": {Arrow{}, dictionaryTable},
 		// the standard library's parse error surfaces as the body's fault
 		"json: not json": {JSON{}, []byte(`{"columns":`)},
 		// the body is one result or an array of results
