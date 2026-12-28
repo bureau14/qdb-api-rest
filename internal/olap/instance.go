@@ -165,7 +165,7 @@ func secretOf(c Credentials) string {
 }
 
 // userSpillDirectory returns the directory that the user's instance spills
-// to, a subdirectory of root. The same user of the same cluster always gets
+// to, a subdirectory of root. The same cluster URI and username always give
 // the same one.
 func userSpillDirectory(root, clusterURI, username string) string {
 	// Servers of different clusters can share one root, and one username can
@@ -185,21 +185,23 @@ func userSpillDirectory(root, clusterURI, username string) string {
 func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Credentials) (*Instance, error) {
 	// Each user gets an in-memory database with its own QuasarDB catalog.
 	//
-	//  1. We give the instance a spill directory of its own. DuckDB lets client
-	//     SQL read and write in the directory it spills to, so a shared one
-	//     would show each user what the others spilled.
+	//  1. We give the instance the spill directory of its user. DuckDB lets
+	//     client SQL read and write in the directory it spills to, so one
+	//     directory for everyone would show each user what the others spilled.
 	//  2. The connector applies the local engine settings before any attach.
 	//  3. The setup connection leaves the catalog and the policy in place for
 	//     later connections.
 	//  4. If setup fails after the attach, closing the connector also releases
 	//     the catalog's sessions.
 
-	// 1. a spill directory of its own
+	// 1. the spill directory of the user
 	// An empty directory stays empty, which disables spilling.
 	if duck.SpillDirectory != "" {
 		// DuckDB creates the user's directory but not the levels above it. The
 		// error is dropped, because a query that does not spill needs no
-		// directory, and DuckDB names the missing one to the query that does.
+		// directory, and the query that does fails with DuckDB's own error. The
+		// mode keeps other accounts of the host out, because DuckDB creates the
+		// user's directory with 0755.
 		_ = os.MkdirAll(duck.SpillDirectory, 0o700)
 		duck.SpillDirectory = userSpillDirectory(duck.SpillDirectory, cluster.URI, c.Username)
 	}
