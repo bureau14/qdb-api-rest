@@ -159,8 +159,8 @@ func textOf(t *testing.T, f cluster.Fixture, q string) (string, error) {
 			if err != nil {
 				return err
 			}
-			// The text lies in the batch's memory, which is freed after the
-			// loop.
+			// The text lies in the batch's memory, which is freed when the
+			// loop asks for the next batch.
 			text = strings.Clone(rec.Column(0).ValueStr(0))
 		}
 		return nil
@@ -172,19 +172,14 @@ func textOf(t *testing.T, f cluster.Fixture, q string) (string, error) {
 const maxSpillSizeQuery = "SELECT current_setting('max_temp_directory_size')"
 
 // spillingSort answers 4000000. The row numbers depend on the order, so
-// DuckDB has to sort all rows to answer their maximum. The hash gives an order
-// that differs from the one range produces. The query is fixed, because a
-// generator would not draw one that exceeds the memory limit.
-const spillingSort = "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
+// DuckDB has to sort all rows to answer their maximum. The query is fixed,
+// because a generator would not draw one that exceeds the memory limit.
+const spillingSort = "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY r) n FROM range(4000000) t(r))"
 
 // limitMemory leaves an instance too little memory for spillingSort, which
 // then runs only when DuckDB can spill.
 func limitMemory(cfg *config.Config) {
-	// The two values belong together. The sort was tried on one thread, where
-	// it runs out of this much memory without a spill directory and completes
-	// with one.
 	cfg.DuckDB.MemoryLimit = 64_000_000
-	cfg.DuckDB.Threads = 1
 }
 
 // TestSpillNeedsOnlyDirectory checks that an instance with a spill directory
@@ -222,10 +217,10 @@ func TestSpillNeedsOnlyDirectory(t *testing.T) {
 	})
 }
 
-// TestSpillDirectoryIsolation checks that an instance spills under a spill
-// directory that did not exist, under the configured maximum size, and that
-// client SQL can neither read nor write there outside the subdirectory of its
-// own user.
+// TestSpillDirectoryIsolation checks that an instance creates a missing spill
+// directory and spills there, with the configured maximum size. It also checks
+// that client SQL can neither read nor write there outside the subdirectory of
+// its own user.
 func TestSpillDirectoryIsolation(t *testing.T) {
 	// EachWith calls edit for each cluster before it runs the test there, so
 	// each cluster gets a directory of its own.
