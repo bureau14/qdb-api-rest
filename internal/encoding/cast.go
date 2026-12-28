@@ -168,24 +168,29 @@ func recoverMalformed(err *error, row *int, offset int64) {
 func dictionaryValues(d *array.Dictionary, offset int64) (values arrow.Array, err error) {
 	// arrow-go builds the values array on this call, and it panics when the
 	// values' own offsets are out of bounds.
-	defer recoverMalformed(&err, new(int), offset)
+	firstRow := 0
+	defer recoverMalformed(&err, &firstRow, offset)
 	return d.Dictionary(), nil
 }
 
-// valueIndex returns a function that returns the index in cell i of a
-// dictionary column, and -1 for every negative index.
-func valueIndex(d *array.Dictionary) func(i int) int {
+// indexReader returns a function that reads the index in cell i of a dictionary
+// column, and fails for an index that points at none of the values.
+func indexReader(d *array.Dictionary, values int) func(i int) (int, error) {
 	t := d.DataType().(*arrow.DictionaryType).IndexType
 	signed := arrow.IsSignedInteger(t.ID())
-	signBit := t.(arrow.FixedWidthDataType).BitWidth() - 1
-	return func(i int) int {
+	unused := 64 - t.(arrow.FixedWidthDataType).BitWidth()
+	return func(i int) (int, error) {
 		v := d.GetValueIndex(i)
 		// GetValueIndex reads a signed index as unsigned, so an int8 of -1
-		// arrives as 255, which a dictionary of 256 values has.
-		if signed && v>>signBit != 0 {
-			return -1
+		// arrives as 255, which a dictionary of 256 values has. The two shifts
+		// bring the sign back.
+		if signed {
+			v = int(int64(v) << unused >> unused)
 		}
-		return v
+		if v < 0 || v >= values {
+			return 0, fmt.Errorf("dictionary index %d is outside the %d values", v, values)
+		}
+		return v, nil
 	}
 }
 
@@ -197,45 +202,46 @@ func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Arr
 	// is read through its indices, so every other column is treated as one
 	// whose cell i is value i.
 	//
-	// 1. We find where the cells are. In a dictionary column a cell is null
-	//    when its index is null or when the value it points at is.
-	// 2. We append each cell and stop at the first one that does not fit.
+	// 1. We find the values and how a cell points at one.
+	// 2. We append each cell and stop at the first one that does not fit. In a
+	//    dictionary column a cell is null when its index is null or when the
+	//    value it points at is.
 
-	// 1. find the cells
-	values, index, null := col, func(i int) int { return i }, col.IsNull
+	// 1. find the values
+	values, index := col, func(i int) (int, error) { return i, nil }
 	if d, ok := col.(*array.Dictionary); ok {
 		if values, err = dictionaryValues(d, offset); err != nil {
 			return nil, err
 		}
-		index = valueIndex(d)
-		null = func(i int) bool {
-			if d.IsNull(i) {
-				return true
-			}
-			// IsNull does not check its bounds, and an index past the end can
-			// read as null there. Such a cell is not null, so that reading its
-			// value panics.
-			v := index(i)
-			return v >= 0 && v < values.Len() && values.IsNull(v)
-		}
+		index = indexReader(d, values.Len())
 	}
 
 	// 2. append each cell
 	b := array.NewBuilder(memory.DefaultAllocator, to)
 	defer b.Release()
-	cell := castAppender(values, b)
+	appendValue := castAppender(values, b)
+	appendCell := func(i int) error {
+		if col.IsNull(i) {
+			b.AppendNull()
+			return nil
+		}
+		v, err := index(i)
+		if err != nil {
+			return err
+		}
+		if values.IsNull(v) {
+			b.AppendNull()
+			return nil
+		}
+		return appendValue(v)
+	}
 	row := 0
-	// The client built the column, and arrow-go panics when an index or an
-	// offset in it is out of bounds, which is the body's fault. The recover
-	// comes after castAppender, whose panic is a defect of this file and not of
-	// the body.
+	// The client built the column, and arrow-go panics when an offset in it is
+	// out of bounds, which is the body's fault. The recover comes after
+	// castAppender, whose panic is a defect of this file and not of the body.
 	defer recoverMalformed(&err, &row, offset)
 	for row = range col.Len() {
-		if null(row) {
-			b.AppendNull()
-			continue
-		}
-		if err := cell(index(row)); err != nil {
+		if err := appendCell(row); err != nil {
 			return nil, fmt.Errorf("%w: row %d: %w", ErrInvalidRows, offset+int64(row)+1, err)
 		}
 	}
