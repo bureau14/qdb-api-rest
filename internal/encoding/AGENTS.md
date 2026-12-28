@@ -66,7 +66,9 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   body's columns by name. `castBatch` casts each batch to the reader's
   types before the decoder reads it. It converts every type that fits a
   reader's type of the same kind without loss, and `targetType` lists
-  them (owner, 2026-12-28). The target depends on the type alone and not
+  them (owner, 2026-12-28). A timestamp keeps its instant and loses its
+  zone, and one outside the range of 64-bit nanoseconds is
+  `ErrInvalidRows`. The target depends on the type alone and not
   on the table, so one cast serves every table of a body. A conversion
   that needs the table's column, such as an integer into a double or a
   column of the null type, is therefore refused. A null `$table` is
@@ -190,9 +192,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   as one body over `table.Body` and decodes them back to the batches it
   drew, without a cluster. The faults of a body are one property over
   every codec, which draws one mutation of the batch before encoding
-  it, so the fault logic is written once. The faults that this property does not draw are one short table per
-  format: bytes that are not the format, a value of the wrong kind, a JSON
-  body of the wrong shape and an Arrow column that cannot be cast. A
+  it, so the fault logic is written once. The faults that this property does not draw are
+  the rows of `TestDecodeFormatFaults`: bytes that are not the format, a
+  value of the wrong kind, a JSON body of the wrong shape and an Arrow
+  column that cannot be cast. A
   second property shuffles the tables' rows through the stream encoder. A
   third property, `TestDecodeCast`, draws an Arrow body in the compatible
   types and compares the decoded batch with the same values in the
