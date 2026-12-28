@@ -71,8 +71,7 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   `ErrInvalidRows`. The target depends on the type alone and not
   on the table, so one cast serves every table of a body. A conversion
   that needs the table's column, such as an integer into a double or a
-  column of the null type, is therefore refused. A null `$table` is
-  `ErrInvalidRows`. arrow-go's `compute` package was rejected for the
+  column of the null type, is therefore refused. arrow-go's `compute` package was rejected for the
   cast, because it would vendor thrift and brotli.
 - Every encoder checks the ctx once per batch. A batch the server sends
   is at most `model.MaxBatchSize` rows, because `query.Stream` rebatches
@@ -192,14 +191,10 @@ logging rules and the test fixtures are in `internal/AGENTS.md`.
   as one body over `table.Body` and decodes them back to the batches it
   drew, without a cluster. The faults of a body are one property over
   every codec, which draws one mutation of the batch before encoding
-  it, so the fault logic is written once. The faults that this property does not draw are
-  the rows of `TestDecodeFormatFaults`: bytes that are not the format, a
-  value of the wrong kind, a JSON body of the wrong shape and an Arrow
-  column that cannot be cast. A
+  it, so the fault logic is written once. The faults that
+  this property does not draw are the rows of `TestDecodeFormatFaults`. A
   second property shuffles the tables' rows through the stream encoder. A
-  third property, `TestDecodeCast`, draws an Arrow body in the compatible
-  types and compares the decoded batch with the same values in the
-  reader's types.
+  third property, `TestDecodeCast`, covers the compatible Arrow types.
 - A test helper that parses a body is named `read*`, because `decode`
   is the package's word for its `Decoder`. `encoding_test.go` holds the
   helpers both files share.
