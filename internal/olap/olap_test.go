@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,8 +20,11 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	qdbapi "github.com/bureau14/qdb-api-go/v3"
+	"github.com/duckdb/duckdb-go/v2"
 	"pgregory.net/rapid"
 
+	"github.com/bureau14/qdb-api-rest/internal/config"
+	"github.com/bureau14/qdb-api-rest/internal/model"
 	"github.com/bureau14/qdb-api-rest/internal/olap"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/cluster"
 	"github.com/bureau14/qdb-api-rest/internal/qdbtest/table"
@@ -137,6 +141,84 @@ func TestInstancePolicy(t *testing.T) {
 		// 3. require one row across the whole result
 		if err != nil || rows != 1 {
 			t.Fatalf("settings query returned %d rows, want 1: %v", rows, err)
+		}
+	})
+}
+
+// drain reads a DuckDB result to its end and drops its rows.
+func drain(batches model.Batches) error {
+	for _, err := range batches {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestSpillDirectoryIsolation checks that an instance spills under a spill
+// directory that did not exist, and that client SQL can neither read nor
+// write there outside the subdirectory of its own user.
+func TestSpillDirectoryIsolation(t *testing.T) {
+	var root string
+	edit := func(cfg *config.Config) {
+		root = filepath.Join(t.TempDir(), "spill")
+		cfg.DuckDB.SpillDirectory = root
+		cfg.DuckDB.MaxSpillSize = 1 << 30
+		// The sort below does not fit in this much memory on one thread.
+		cfg.DuckDB.MemoryLimit = 64_000_000
+		cfg.DuckDB.Threads = 1
+	}
+	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
+		// The sort runs first, because the planted file below creates the spill
+		// directory too. It fails when the server did not create it.
+		sort := "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
+		if err := f.Cluster.Duck(t.Context(), f.User, sort, drain); err != nil {
+			t.Fatalf("a query that spills: %v", err)
+		}
+		// DuckDB creates the user's subdirectory at the first spill, so without
+		// it the query did not spill.
+		if dirs, err := os.ReadDir(root); err != nil || len(dirs) != 1 {
+			t.Fatalf("%s holds %v (%v), want one subdirectory", root, dirs, err)
+		}
+		// The spill files of another user would lie in such a subdirectory.
+		other := filepath.Join(root, "other")
+		if err := os.Mkdir(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "planted"), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, q := range map[string]string{
+			"read":  "SELECT content FROM read_blob('" + filepath.Join(root, "*", "*") + "')",
+			"write": "COPY (SELECT 1) TO '" + filepath.Join(other, "written") + "'",
+		} {
+			// The error has to be the refusal, because a missing file is an
+			// error too.
+			err := f.Cluster.Duck(t.Context(), f.User, q, drain)
+			var denied *duckdb.Error
+			if !errors.As(err, &denied) || denied.Type != duckdb.ErrorTypePermission {
+				t.Errorf("%s outside the user's subdirectory: %v, want a permission error", name, err)
+			}
+		}
+	})
+}
+
+// TestUnusableSpillDirectoryKeepsQueries checks that a query that does not
+// spill still answers when the spill directory cannot be created.
+func TestUnusableSpillDirectoryKeepsQueries(t *testing.T) {
+	// A path below a regular file cannot be created on any platform or by any
+	// user.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(cfg *config.Config) {
+		cfg.DuckDB.SpillDirectory = filepath.Join(file, "spill")
+		cfg.DuckDB.MaxSpillSize = 1 << 30
+	}
+	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
+		if err := f.Cluster.Duck(t.Context(), f.User, "SELECT 1", drain); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

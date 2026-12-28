@@ -164,7 +164,7 @@ type Quasar struct {
 type DuckDB struct {
 	MemoryLimit    int64  `yaml:"memory_limit" help:"memory one DuckDB instance may use, in bytes"`
 	Threads        int    `yaml:"threads" help:"worker threads of one DuckDB instance"`
-	SpillDirectory string `yaml:"spill_directory" help:"directory a DuckDB instance spills to; empty disables spilling, and spilling also needs max_spill_size above 0"`
+	SpillDirectory string `yaml:"spill_directory" help:"directory where each DuckDB instance spills to a subdirectory of its own; empty disables spilling, and spilling also needs max_spill_size above 0"`
 	MaxSpillSize   int64  `yaml:"max_spill_size" help:"bytes one DuckDB instance may spill; 0 disables spilling"`
 	MaxInstances   int    `yaml:"max_instances" help:"DuckDB instances live at once, one per user"`
 	Quasar         Quasar `yaml:"quasar"`

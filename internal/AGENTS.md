@@ -28,8 +28,8 @@ decisions are in `docs/adr/`.
   the component that does the work, and no eager copy of it runs at
   startup. `tlsconf` owns the certificate-pair rule, the C API judges
   the dial options at dial, `internal/auth` judges its passphrases and
-  argon2id costs, and DuckDB judges a spill directory when an instance
-  opens.
+  argon2id costs, and DuckDB judges a spill directory at an instance's
+  first spill.
 - The v1 compatibility code lives in `internal/httpapi/v1` and nowhere
   else (ADR-0007). That is the v1 wire surface: the wrapper handlers,
   the wart encoders and the v1 token extraction. The package imports
