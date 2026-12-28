@@ -69,8 +69,8 @@ func dsn(cfg config.DuckDB) string {
 	// it spills to .tmp in the working directory. The empty string
 	// disables spilling.
 	v.Set("temp_directory", cfg.SpillDirectory)
-	// Without the key DuckDB caps the spill at 90% of the free disk space. It
-	// would read 0b as no spilling.
+	// A size of 0 leaves the key out, and DuckDB then caps the spill at 90% of
+	// the free disk space. Sent as 0b, it would turn spilling off.
 	if cfg.MaxSpillSize > 0 {
 		v.Set("max_temp_directory_size", strconv.FormatInt(cfg.MaxSpillSize, 10)+"b")
 	}
