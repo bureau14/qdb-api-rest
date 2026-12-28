@@ -10,10 +10,11 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
-// targetType returns the reader's type that a column of type t is cast to. It
-// is a type of the same kind, and every value that fits in it keeps its exact
-// value. It returns t itself when t is a reader's type already or has no such
-// type.
+// targetType returns the type that a column of type t is cast to. It is a
+// reader's type, which is one of the five types in which the table reader
+// answers a column, and it is of the same kind as t, such as text for text.
+// Every value that fits in it stays exact. targetType returns t itself when t
+// is a reader's type already or has no reader's type of its kind.
 func targetType(t arrow.DataType) arrow.DataType {
 	switch t.ID() {
 	// uint64 is absent, because its upper half does not fit in an int64.
@@ -22,6 +23,9 @@ func targetType(t arrow.DataType) arrow.DataType {
 	case arrow.FLOAT16, arrow.FLOAT32:
 		return arrow.PrimitiveTypes.Float64
 	case arrow.TIMESTAMP:
+		// Arrow stores a zoned timestamp as a UTC instant with the zone as a
+		// label. The instant stays, and the label goes, because QuasarDB stores
+		// no zone.
 		return &arrow.TimestampType{Unit: arrow.Nanosecond}
 	case arrow.LARGE_STRING, arrow.STRING_VIEW:
 		return arrow.BinaryTypes.String
@@ -149,13 +153,15 @@ func castAppender(a arrow.Array, b array.Builder) func(i int) error {
 		return bytesAppender(b.(*array.BinaryBuilder), a.Value)
 	}
 	// targetType gives a target to the types above only, so no other array
-	// reaches this function.
+	// reaches this function. A dictionary of dictionaries does not either,
+	// because a field of an IPC schema has one dictionary encoding at most.
 	panic(fmt.Sprintf("encoding: no cast from %s", a.DataType()))
 }
 
-// recoverMalformed turns a panic into an ErrInvalidRows that names the row,
-// counted from offset, and holds the panic's text. It is deferred, and does
-// nothing when there is no panic.
+// recoverMalformed turns a panic into an ErrInvalidRows that names the row and
+// holds the panic's text. row is the row's index in its batch, and offset is
+// the number of rows in the batches before it. The error counts the rows of
+// the body from 1. The caller defers it, and it does nothing without a panic.
 func recoverMalformed(err *error, row *int, offset int64) {
 	if p := recover(); p != nil {
 		*err = fmt.Errorf("%w: row %d: malformed column: %v", ErrInvalidRows, offset+int64(*row)+1, p)
@@ -167,7 +173,8 @@ func recoverMalformed(err *error, row *int, offset int64) {
 // the batch.
 func dictionaryValues(d *array.Dictionary, offset int64) (values arrow.Array, err error) {
 	// arrow-go builds the values array on this call, and it panics when the
-	// values' own offsets are out of bounds.
+	// values' own offsets are out of bounds. The values serve every row of the
+	// batch, so the first row stands for the batch in the error.
 	firstRow := 0
 	defer recoverMalformed(&err, &firstRow, offset)
 	return d.Dictionary(), nil
@@ -194,9 +201,10 @@ func indexReader(d *array.Dictionary, values int) func(i int) (int, error) {
 	}
 }
 
-// castColumn returns the column in the type to, which is targetType of its
-// own. The caller releases it. It fails for a malformed column and for a
-// value that the type cannot hold, and names the row, counted from offset.
+// castColumn converts a column to the type that targetType gives for it, which
+// the caller passes as to. The caller releases the new column. A malformed
+// column, and a value that the type cannot hold, are ErrInvalidRows, which
+// names the row. offset is the number of rows in the batches before this one.
 func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Array, err error) {
 	// The column is rebuilt cell by cell in the new type. A dictionary column
 	// is read through its indices, so every other column is treated as one
@@ -248,10 +256,11 @@ func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Arr
 	return b.NewArray(), nil
 }
 
-// castBatch returns the batch under schema, which is castSchema of its own,
-// with each column cast to the reader's type. The caller releases it. A
-// column that cannot be cast is ErrInvalidRows, which names the column and
-// the row, counted from offset.
+// castBatch converts each column of a batch to the reader's type. schema is
+// what castSchema gives for the batch's own schema, and the new batch has it.
+// The caller releases the new batch. A column that cannot be cast is
+// ErrInvalidRows, which names the column and the row. offset is the number of
+// rows in the batches before this one.
 func castBatch(rec arrow.RecordBatch, schema *arrow.Schema, offset int64) (arrow.RecordBatch, error) {
 	cols := make([]arrow.Array, 0, rec.NumCols())
 	// The new batch holds its own reference to every column, and a failure
