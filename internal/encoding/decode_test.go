@@ -423,7 +423,7 @@ type kind struct {
 
 var (
 	texts      = kind{arrow.BinaryTypes.String, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView}}
-	timestamps = kind{specials[1].Type, []arrow.DataType{
+	timestamps = kind{&arrow.TimestampType{Unit: arrow.Nanosecond}, []arrow.DataType{
 		&arrow.TimestampType{Unit: arrow.Second},
 		&arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: "Europe/Paris"},
 		&arrow.TimestampType{Unit: arrow.Microsecond},
@@ -746,11 +746,11 @@ func brokenValues(t failer) []byte {
 	// arrow-go's writer refuses such values, so the body is written whole and
 	// the end offset of the value is raised in its bytes. The metadata holds
 	// the same bytes before the offsets, so the last match is the offsets.
-	end := bytes.LastIndex(body, []byte{0, 0, 0, 0, 0xe8, 0x03, 0, 0})
-	if end < 0 {
+	offsets := bytes.LastIndex(body, []byte{0, 0, 0, 0, 0xe8, 0x03, 0, 0})
+	if offsets < 0 {
 		t.Fatalf("the body holds no offsets [0, 1000]")
 	}
-	body[end+5] = 0x7f
+	body[offsets+5] = 0x7f
 	return body
 }
 
