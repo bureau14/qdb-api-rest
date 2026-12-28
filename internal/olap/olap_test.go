@@ -145,15 +145,9 @@ func TestInstancePolicy(t *testing.T) {
 	})
 }
 
-// drain reads a DuckDB result to its end and drops its rows.
-func drain(batches model.Batches) error {
-	for _, err := range batches {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
+// ignore is a sink that reads no batch. DuckDB runs the whole query before the
+// sink, so a failing query still returns its error.
+func ignore(model.Batches) error { return nil }
 
 // TestSpillDirectoryIsolation checks that an instance spills under a spill
 // directory that did not exist, and that client SQL can neither read nor
@@ -172,7 +166,7 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 		// The sort runs first, because the planted file below creates the spill
 		// directory too. It fails when the server did not create it.
 		sort := "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
-		if err := f.Cluster.Duck(t.Context(), f.User, sort, drain); err != nil {
+		if err := f.Cluster.Duck(t.Context(), f.User, sort, ignore); err != nil {
 			t.Fatalf("a query that spills: %v", err)
 		}
 		// DuckDB creates the user's subdirectory at the first spill, so without
@@ -194,7 +188,7 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 		} {
 			// The error has to be the refusal, because a missing file is an
 			// error too.
-			err := f.Cluster.Duck(t.Context(), f.User, q, drain)
+			err := f.Cluster.Duck(t.Context(), f.User, q, ignore)
 			var denied *duckdb.Error
 			if !errors.As(err, &denied) || denied.Type != duckdb.ErrorTypePermission {
 				t.Errorf("%s outside the user's subdirectory: %v, want a permission error", name, err)
@@ -217,7 +211,7 @@ func TestUnusableSpillDirectoryKeepsQueries(t *testing.T) {
 		cfg.DuckDB.MaxSpillSize = 1 << 30
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
-		if err := f.Cluster.Duck(t.Context(), f.User, "SELECT 1", drain); err != nil {
+		if err := f.Cluster.Duck(t.Context(), f.User, "SELECT 1", ignore); err != nil {
 			t.Fatal(err)
 		}
 	})
