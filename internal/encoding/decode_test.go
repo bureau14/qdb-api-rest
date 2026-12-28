@@ -5,8 +5,8 @@
 // decoder refuses it. The interleaved property shuffles the tables' rows
 // through the stream encoder. The cast property writes Arrow columns in the
 // types that the decoder converts, and checks that the values come back
-// unchanged. The faults that the drawn mutations do not reach are rows of
-// one table.
+// unchanged. TestDecodeFormatFaults lists the faults that no mutation of a
+// batch produces.
 package encoding
 
 import (
@@ -461,8 +461,8 @@ func drawType(t *rapid.T, types []arrow.DataType) arrow.DataType {
 // appendWant appends one drawn value to a column of the reader's type.
 type appendWant func(want array.Builder)
 
-// appendDrawn draws a value and appends it to src. The function it returns
-// converts the same value with to and appends it to the expected column.
+// appendDrawn draws a value and appends it to src. It returns a function that
+// calls `to` on the same value and appends the result to the expected column.
 func appendDrawn[N, W any](t *rapid.T, gen *rapid.Generator[N], src interface{ Append(N) }, to func(N) W) appendWant {
 	v := gen.Draw(t, "value")
 	src.Append(v)
@@ -612,8 +612,8 @@ func drawCompatible(t *rapid.T) (body, want arrow.RecordBatch) {
 		src, reader := drawColumn(t, k, rows, nullable, value)
 		t.Cleanup(src.Release)
 		t.Cleanup(reader.Release)
-		// The decoder looks at the cells and not at the Nullable flag, so every
-		// field sets it.
+		// Every field is nullable, as pyarrow declares a field by default. The
+		// decoder does not read the flag.
 		bodyFields = append(bodyFields, arrow.Field{Name: name, Type: src.DataType(), Nullable: true})
 		bodyCols = append(bodyCols, src)
 		// The decoder drops $table from its batch.
@@ -750,8 +750,10 @@ func brokenValues(t failer) []byte {
 	text := func(s string) arrow.Array { return column(t, arrow.BinaryTypes.String, `["`+s+`"]`) }
 	body := oneRow(t, text("a"), micros(0), dictionary(column(t, arrow.PrimitiveTypes.Int32, "[0]"), text(strings.Repeat("x", 1000))))
 	// arrow-go's writer refuses such values, so the body is written whole and
-	// the end offset of the value is raised in its bytes. The metadata holds
-	// the same bytes before the offsets, so the last match is the offsets.
+	// the end offset of the value is raised in its bytes. The metadata before
+	// the offsets can hold the same bytes, because it gives the length of the
+	// data as 1000. After the offsets come only the text and a row of short
+	// columns, so the last match is the offsets.
 	offsets := bytes.LastIndex(body, []byte{0, 0, 0, 0, 0xe8, 0x03, 0, 0})
 	if offsets < 0 {
 		t.Fatalf("the body holds no offsets [0, 1000]")
@@ -771,8 +773,8 @@ func TestDecodeFormatFaults(t *testing.T) {
 	// enough for a fault of the bytes or of a value's kind
 	ints := constant(arrow.NewSchema(append(append([]arrow.Field{}, specials...), arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true}), nil))
 
-	// The two columns that an Arrow case takes where its fault is in another
-	// column
+	// The columns of the Arrow bodies: a valid $table, and an int64 column
+	// that holds the cells or the values of a dictionary
 	tableName := func() arrow.Array { return column(t, arrow.BinaryTypes.String, `["a"]`) }
 	int64s := func(values string) arrow.Array { return column(t, arrow.PrimitiveTypes.Int64, values) }
 
@@ -803,8 +805,8 @@ func TestDecodeFormatFaults(t *testing.T) {
 		"arrow: not a stream": {Arrow{}, []byte("nope")},
 		// a time outside the range of 64-bit nanoseconds, which ends in the
 		// years 1677 and 2262, would wrap to a wrong time. The
-		// late one is a boundary that a generator would rarely draw, and
-		// clients store 0001-01-01 for "no date"
+		// late one is the largest timestamp[us], which a generator would rarely
+		// draw, and clients store 0001-01-01 for "no date"
 		"arrow: timestamp too late":  {Arrow{}, oneRow(t, tableName(), micros(math.MaxInt64), int64s("[1]"))},
 		"arrow: timestamp too early": {Arrow{}, oneRow(t, tableName(), micros(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), int64s("[1]"))},
 		// a cast to int64 would store the upper half of uint64 as negative
