@@ -689,8 +689,8 @@ problems. Its status table applies, with the two rows named here.
 }
 ```
 
-`shard_size` is required. It is a whole number of milliseconds, the C
-API's unit, because the REST API has no duration syntax of its own next
+`shard_size` is required and is a whole number of milliseconds. The C API
+takes that unit, and the REST API adds no duration syntax of its own next
 to qdbsh's. A size below 1 or above 9223372036854, the most milliseconds
 that fit in a signed 64-bit number of nanoseconds, is `400`. `type` is a word of the schema vocabulary above.
 `symtable` is required on a `symbol` column, as the C API requires it,
