@@ -139,7 +139,8 @@ func (t *arrowTable) add(rec arrow.RecordBatch, i, j int64) {
 }
 
 // batch concatenates the slices into one record batch under the reader's
-// fields and releases the slices.
+// fields and releases the slices. A column whose slices do not fit in one
+// array is ErrInvalidRows.
 func (t *arrowTable) batch() (model.TableBatch, error) {
 	defer t.release()
 	cols := make([]arrow.Array, len(t.fields))
@@ -157,7 +158,10 @@ func (t *arrowTable) batch() (model.TableBatch, error) {
 			for _, c := range cols[:k] {
 				c.Release()
 			}
-			return model.TableBatch{}, err
+			// The slices agree in type, so the failure is the body's. Text or
+			// binary values that fit in each batch can pass the 32-bit offsets
+			// when they are joined.
+			return model.TableBatch{}, fmt.Errorf("%w: table %s: column %s: %w", ErrInvalidRows, t.name, t.schema.Field(k).Name, err)
 		}
 		cols[k] = col
 		rows = int64(col.Len())
