@@ -10,11 +10,11 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
-// targetType returns the type that a column of type t is cast to. It is a
-// reader's type, which is one of the five types in which the table reader
-// answers a column, and it is of the same kind as t, such as text for text.
-// Every value that fits in it stays exact. targetType returns t itself when t
-// is a reader's type already or has no reader's type of its kind.
+// targetType returns the reader's type that a column of type t is cast to,
+// which is of the same kind and keeps every value that fits in it exact. A
+// reader's type is one of the five types in which the table reader answers a
+// column. targetType returns t itself when t is a reader's type already or has
+// no reader's type of its kind.
 func targetType(t arrow.DataType) arrow.DataType {
 	switch t.ID() {
 	// uint64 is absent, because its upper half does not fit in an int64.
@@ -24,8 +24,8 @@ func targetType(t arrow.DataType) arrow.DataType {
 		return arrow.PrimitiveTypes.Float64
 	case arrow.TIMESTAMP:
 		// Arrow stores a zoned timestamp as a UTC instant with the zone as a
-		// label. The instant stays, and the label goes, because QuasarDB stores
-		// no zone.
+		// label. The cast keeps the instant and drops the label, because
+		// QuasarDB stores no zone.
 		return &arrow.TimestampType{Unit: arrow.Nanosecond}
 	case arrow.LARGE_STRING, arrow.STRING_VIEW:
 		return arrow.BinaryTypes.String
@@ -43,8 +43,8 @@ func targetType(t arrow.DataType) arrow.DataType {
 	return t
 }
 
-// castSchema returns the schema with every field's type cast to the
-// reader's.
+// castSchema returns the schema with each field's type replaced by the type
+// that targetType gives for it.
 func castSchema(s *arrow.Schema) *arrow.Schema {
 	fields := s.Fields()
 	for i := range fields {
@@ -118,7 +118,7 @@ func nanosAppender(b *array.TimestampBuilder, a *array.Timestamp) func(i int) er
 }
 
 // castAppender returns a function that appends cell i of a to b, whose type
-// is targetType of a's.
+// is the one that targetType gives for a's type.
 func castAppender(a arrow.Array, b array.Builder) func(i int) error {
 	switch a := a.(type) {
 	case *array.Int8:
@@ -158,10 +158,11 @@ func castAppender(a arrow.Array, b array.Builder) func(i int) error {
 	panic(fmt.Sprintf("encoding: no cast from %s", a.DataType()))
 }
 
-// recoverMalformed turns a panic into an ErrInvalidRows that names the row and
-// holds the panic's text. row is the row's index in its batch, and offset is
-// the number of rows in the batches before it. The error counts the rows of
-// the body from 1. The caller defers it, and it does nothing without a panic.
+// recoverMalformed, which the caller defers, turns a panic into an
+// ErrInvalidRows that holds the panic's text and names the row of the body,
+// counted from 1. It computes that row from row, the index in the batch, and
+// offset, the number of rows in the batches before it. Without a panic it does
+// nothing.
 func recoverMalformed(err *error, row *int, offset int64) {
 	if p := recover(); p != nil {
 		*err = fmt.Errorf("%w: row %d: malformed column: %v", ErrInvalidRows, offset+int64(*row)+1, p)
@@ -172,11 +173,12 @@ func recoverMalformed(err *error, row *int, offset int64) {
 // at. A malformed values array is ErrInvalidRows, which names the first row of
 // the batch.
 func dictionaryValues(d *array.Dictionary, offset int64) (values arrow.Array, err error) {
-	// arrow-go builds the values array on this call, and it panics when the
-	// values' own offsets are out of bounds. The values serve every row of the
-	// batch, so the first row stands for the batch in the error.
+	// The values serve every row of the batch, so the first row stands for the
+	// batch in the error.
 	firstRow := 0
 	defer recoverMalformed(&err, &firstRow, offset)
+	// arrow-go builds the values array on this call, and it panics when the
+	// values' own offsets are out of bounds.
 	return d.Dictionary(), nil
 }
 
@@ -204,7 +206,8 @@ func indexReader(d *array.Dictionary, values int) func(i int) (int, error) {
 // castColumn converts a column to the type that targetType gives for it, which
 // the caller passes as to. The caller releases the new column. A malformed
 // column, and a value that the type cannot hold, are ErrInvalidRows, which
-// names the row. offset is the number of rows in the batches before this one.
+// names the row, counted from offset, the number of rows in the batches before
+// this one.
 func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Array, err error) {
 	// The column is rebuilt cell by cell in the new type. A dictionary column
 	// is read through its indices, so every other column is treated as one
@@ -256,11 +259,10 @@ func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Arr
 	return b.NewArray(), nil
 }
 
-// castBatch converts each column of a batch to the type that schema gives it.
-// schema is what castSchema returns for the batch's own schema, so a column
-// that has no target type, such as uint64, stays as it is. The caller releases
-// the new batch. A malformed column, and a value that its new type cannot
-// hold, are ErrInvalidRows, which names the column and the row. offset is the
+// castBatch converts each column of a batch to the type that schema, the result
+// of castSchema for the batch's own schema, gives it. The caller releases the
+// new batch. A malformed column, and a value that its new type cannot hold, are
+// ErrInvalidRows, which names the column and the row, counted from offset, the
 // number of rows in the batches before this one.
 func castBatch(rec arrow.RecordBatch, schema *arrow.Schema, offset int64) (arrow.RecordBatch, error) {
 	cols := make([]arrow.Array, 0, rec.NumCols())
@@ -273,8 +275,8 @@ func castBatch(rec arrow.RecordBatch, schema *arrow.Schema, offset int64) (arrow
 	}()
 	for i, col := range rec.Columns() {
 		f := schema.Field(i)
-		// A column in the reader's type already is shared with the batch and
-		// not copied.
+		// A column that needs no cast, or that has no target type, such as
+		// uint64, is shared with the batch and not copied.
 		if arrow.TypeEqual(col.DataType(), f.Type) {
 			col.Retain()
 			cols = append(cols, col)
