@@ -163,8 +163,8 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 		cfg.DuckDB.Threads = 1
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
-		// The sort runs first, because the planted file below creates the spill
-		// directory too. It fails when the server did not create it.
+		// The spill directory does not exist yet. The sort fails when the server
+		// does not create it.
 		sort := "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
 		if err := f.Cluster.Duck(t.Context(), f.User, sort, ignore); err != nil {
 			t.Fatalf("a query that spills: %v", err)
