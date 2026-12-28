@@ -107,9 +107,10 @@
   # until the operator removes them.
   #spill_directory: ""
   # Bytes one instance may spill. 0 leaves the limit to DuckDB, which stops at
-  # 90% of the disk space that is free when the instance first spills. The
-  # disk can still fill up, so set a size when other programs, such as qdbd,
-  # need the disk.
+  # 90% of the disk space that is free when the instance first spills. One
+  # query can still fill a disk that is more than half full, because DuckDB
+  # also counts the space that only root may use. Set a size when other
+  # programs, such as qdbd, need the disk.
   #max_spill_size: 0
   # Instances open at once. When all are in use, a sql call from one more
   # user answers 503.
