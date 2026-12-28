@@ -125,8 +125,10 @@ so a change after release is a protocol change.
   rows, never a second shape.
 - Refining 400 into 403 or 404 per the binding's error type is a
   one-row change when a client needs it.
-- A `GET` form, a `?format=` parameter or ranking by `q` weights can be
-  added without breaking a client that follows this contract.
+- A `GET` form or a `?format=` parameter can be added without breaking a
+  client that follows this contract. Ranking by `q` weights would change
+  the answer for a client that lists a format with a lower weight first,
+  such as `text/csv;q=0.1, application/json`.
 - A result under the encoder's buffer goes out when the handler returns,
   which is at once. Nothing flushes per write.
 
