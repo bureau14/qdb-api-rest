@@ -157,6 +157,7 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 	edit := func(cfg *config.Config) {
 		root = filepath.Join(t.TempDir(), "spill")
 		cfg.DuckDB.SpillDirectory = root
+		// 1 GiB is ample room for the files of the sort below.
 		cfg.DuckDB.MaxSpillSize = 1 << 30
 		// The sort below does not fit in this much memory on one thread.
 		cfg.DuckDB.MemoryLimit = 64_000_000
@@ -164,7 +165,8 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
 		// The spill directory does not exist yet. The sort fails when the server
-		// does not create it.
+		// does not create it. The row numbers depend on the order, so DuckDB
+		// has to sort all rows to answer their maximum.
 		sort := "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
 		if err := f.Cluster.Duck(t.Context(), f.User, sort, ignore); err != nil {
 			t.Fatalf("a query that spills: %v", err)
@@ -183,6 +185,8 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, q := range map[string]string{
+			// A client does not know the hashed names, so it would search all
+			// subdirectories.
 			"read":  "SELECT content FROM read_blob('" + filepath.Join(root, "*", "*") + "')",
 			"write": "COPY (SELECT 1) TO '" + filepath.Join(other, "written") + "'",
 		} {
@@ -208,6 +212,8 @@ func TestUnusableSpillDirectoryKeepsQueries(t *testing.T) {
 	}
 	edit := func(cfg *config.Config) {
 		cfg.DuckDB.SpillDirectory = filepath.Join(file, "spill")
+		// A size of 0 would turn spilling off, and the test is about a server
+		// that is set up to spill.
 		cfg.DuckDB.MaxSpillSize = 1 << 30
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
