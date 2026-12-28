@@ -168,11 +168,12 @@ func textOf(t *testing.T, f cluster.Fixture, q string) (string, error) {
 	return text, err
 }
 
-// spillCap reads the cap on spill files that an instance runs under.
-const spillCap = "SELECT current_setting('max_temp_directory_size')"
+// maxSpillSizeQuery reads the maximum spill size that an instance runs under.
+const maxSpillSizeQuery = "SELECT current_setting('max_temp_directory_size')"
 
 // spillingSort answers 4000000. The row numbers depend on the order, so
-// DuckDB has to sort all rows to answer their maximum.
+// DuckDB has to sort all rows to answer their maximum. The query is fixed,
+// because a generator would not draw one that exceeds the memory limit.
 const spillingSort = "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
 
 // limitMemory leaves an instance too little memory for spillingSort, which
@@ -193,10 +194,10 @@ func TestSpillNeedsOnlyDirectory(t *testing.T) {
 			cfg.DuckDB.MaxSpillSize = 0
 		}
 		cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
-			// The cap is read before the sort, because DuckDB answers its
+			// The size is read before the sort, because DuckDB answers its
 			// default as a number of bytes after the first spill.
-			if limit, err := textOf(t, f, spillCap); err != nil || limit != "90% of available disk space" {
-				t.Errorf("spill cap = %q (%v), want DuckDB's default", limit, err)
+			if maxSpillSize, err := textOf(t, f, maxSpillSizeQuery); err != nil || maxSpillSize != "90% of available disk space" {
+				t.Errorf("maximum spill size = %q (%v), want DuckDB's default", maxSpillSize, err)
 			}
 			if rows, err := textOf(t, f, spillingSort); err != nil || rows != "4000000" {
 				t.Errorf("a query that spills = %q (%v), want 4000000", rows, err)
@@ -232,8 +233,8 @@ func TestSpillDirectoryIsolation(t *testing.T) {
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
 		// A size above 0 has to reach DuckDB, or the operator's limit would
 		// have no effect.
-		if limit, err := textOf(t, f, spillCap); err != nil || limit != "1.0 GiB" {
-			t.Errorf("spill cap = %q (%v), want the configured 1.0 GiB", limit, err)
+		if maxSpillSize, err := textOf(t, f, maxSpillSizeQuery); err != nil || maxSpillSize != "1.0 GiB" {
+			t.Errorf("maximum spill size = %q (%v), want the configured 1.0 GiB", maxSpillSize, err)
 		}
 		// The spill directory does not exist yet. The sort fails when the server
 		// does not create it.
