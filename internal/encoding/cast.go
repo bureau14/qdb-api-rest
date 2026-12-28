@@ -256,11 +256,12 @@ func castColumn(col arrow.Array, to arrow.DataType, offset int64) (out arrow.Arr
 	return b.NewArray(), nil
 }
 
-// castBatch converts each column of a batch to the reader's type. schema is
-// what castSchema gives for the batch's own schema, and the new batch has it.
-// The caller releases the new batch. A column that cannot be cast is
-// ErrInvalidRows, which names the column and the row. offset is the number of
-// rows in the batches before this one.
+// castBatch converts each column of a batch to the type that schema gives it.
+// schema is what castSchema returns for the batch's own schema, so a column
+// that has no target type, such as uint64, stays as it is. The caller releases
+// the new batch. A malformed column, and a value that its new type cannot
+// hold, are ErrInvalidRows, which names the column and the row. offset is the
+// number of rows in the batches before this one.
 func castBatch(rec arrow.RecordBatch, schema *arrow.Schema, offset int64) (arrow.RecordBatch, error) {
 	cols := make([]arrow.Array, 0, rec.NumCols())
 	// The new batch holds its own reference to every column, and a failure
