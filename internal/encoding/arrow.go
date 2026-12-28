@@ -81,9 +81,10 @@ type arrowTable struct {
 }
 
 // newArrowTable types the body's columns by the table's schema:
-// $timestamp first, then the body's data columns in their order. A name
-// the table lacks, and a body column of another kind than the table's,
-// are ErrInvalidRows. The error of schemaOf passes through as is.
+// $timestamp first, then the body's data columns in their order. body is
+// the schema after the cast. A name the table lacks, and a column whose
+// type is still not the table's, such as text for a number, are
+// ErrInvalidRows. The error of schemaOf passes through as is.
 func newArrowTable(name string, body *arrow.Schema, schemaOf model.SchemaOf) (*arrowTable, error) {
 	// The batch carries the reader's types, so its fields come from the
 	// reader's schema.
@@ -119,8 +120,8 @@ func newArrowTable(name string, body *arrow.Schema, schemaOf model.SchemaOf) (*a
 			return nil, fmt.Errorf("%w: table %s has no column %s", ErrInvalidRows, name, f.Name)
 		}
 		// 3. check each type
-		// arrow.TypeEqual does not compare field metadata, so the reader's
-		// max_width does not count.
+		// arrow.TypeEqual does not compare field metadata. The table reader
+		// puts max_width there on text and binary columns, and a body has none.
 		if want := schema.Field(idx[0]); !arrow.TypeEqual(f.Type, want.Type) {
 			return nil, fmt.Errorf("%w: column %s has type %s, the table's is %s", ErrInvalidRows, f.Name, f.Type, want.Type)
 		}
@@ -248,15 +249,16 @@ func checkIndex(rec arrow.RecordBatch, timestamp int, offset int64) error {
 
 // Decode implements Decoder. The body is an Arrow IPC stream: one schema
 // that names $table, $timestamp and the data columns in any order, and
-// any number of record batches. A column has the reader's type, or one of
-// the same kind that converts to it without loss.
+// any number of record batches. A column has the reader's type, which is the
+// type in which the table reader answers it, or one of the same kind that
+// converts to it without loss.
 func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) ([]model.TableBatch, error) {
 	// The decoder reads the stream batch by batch and slices each batch
 	// into runs of one table, so a body of any batch count costs one copy
 	// per table, and one more for each column that is cast.
 	//
-	// 1. We open the reader and cast the schema to the reader's types. A
-	//    body that is not a stream, or whose schema names no $table or
+	// 1. We open the stream and cast its schema to the table reader's types.
+	//    A body that is not a stream, or whose schema names no $table or
 	//    $timestamp, is the body's fault.
 	// 2. We cast each batch before anything reads it, so every later check
 	//    sees the reader's types only.
@@ -271,7 +273,7 @@ func (Arrow) Decode(ctx context.Context, r io.Reader, schemaOf model.SchemaOf) (
 		}
 	}
 
-	// 1. open the reader
+	// 1. open the stream
 	rd, err := ipc.NewReader(r)
 	if err != nil {
 		// Both error chains stay reachable. The sentinel decides the status,
