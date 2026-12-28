@@ -57,7 +57,7 @@ func TestNegotiateCoding(t *testing.T) {
 		"br":                        identityCoding,
 		"*":                         identityCoding,
 		"gzip":                      gzipCoding,
-		"GZip;q=0.1, zstd":          gzipCoding,
+		"GZip;q=0.001, zstd":        gzipCoding, // the smallest weight above zero
 		"deflate, gzip, br, zstd":   gzipCoding,
 		"zstd, gzip":                zstdCoding,
 		"identity, gzip":            identityCoding,
