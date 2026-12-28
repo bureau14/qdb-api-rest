@@ -61,9 +61,8 @@ func TestReadTableRange(t *testing.T) {
 		rapid.Check(t, func(rt *rapid.T) {
 			tbl := table.Generate(rt)
 			table.CreateAs(rt, s.c, s.user, tbl)
-			// The test needs CSV for its header line, so it also checks here that
-			// the route honours a zero weight. A server that ignores the weight
-			// answers JSON.
+			// The test reads the CSV header line below. A server that ignores the
+			// zero weight answers JSON.
 			accept := encoding.JSONContentType + ";q=0, " + encoding.CSVContentType
 			bearer := map[string]string{"Authorization": "Bearer " + s.token, "Accept": accept}
 			whole := s.readTable(tbl.Name, "", bearer)
