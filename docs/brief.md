@@ -689,9 +689,9 @@ problems. Its status table applies, with the two rows named here.
 }
 ```
 
-`shard_size` is an integer number of milliseconds, the C API's unit,
-and it is required, because the REST API has no duration syntax of its
-own next to qdbsh's. `type` is a word of the schema vocabulary above.
+`shard_size` is an integer number of milliseconds of at least 1, the C
+API's unit, and it is required, because the REST API has no duration
+syntax of its own next to qdbsh's. `type` is a word of the schema vocabulary above.
 `symtable` is required on a `symbol` column, as the C API requires it,
 and refused on any other. `$timestamp` is implied. The route answers
 `201` with `Location: /api/v2/tables/<name>` and an empty body, and

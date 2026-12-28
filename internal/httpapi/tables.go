@@ -40,15 +40,12 @@ type createTableRequest struct {
 	Columns   []columnRequest `json:"columns"`
 }
 
-// errNoShardSize and errShardSizeRange are the two shape errors of the
-// body that JSON decoding does not find by itself.
-var (
-	errNoShardSize    = errors.New("shard_size is required, in milliseconds")
-	errShardSizeRange = errors.New("shard_size is out of range")
-)
+// errNoShardSize is the shape error of a body without a shard_size, which
+// JSON decoding does not find by itself.
+var errNoShardSize = errors.New("shard_size is required, in milliseconds")
 
-// decodeCreateTable checks the body's shape only. The code that
-// consumes the names, the sizes and the column types validates them.
+// decodeCreateTable checks the body's shape and the range of shard_size.
+// The code that consumes the names and the column types validates them.
 func decodeCreateTable(body []byte) (createTableRequest, error) {
 	var req createTableRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -57,8 +54,10 @@ func decodeCreateTable(body []byte) (createTableRequest, error) {
 	switch {
 	case req.ShardSize == nil:
 		return req, errNoShardSize
-	case *req.ShardSize > maxShardSize:
-		return req, errShardSizeRange
+	// The C API refuses a size below 1 too, but a large negative one wraps to
+	// a valid size in shard before the C API sees it.
+	case *req.ShardSize < 1 || *req.ShardSize > maxShardSize:
+		return req, fmt.Errorf("shard_size %d: want a whole number of milliseconds from 1 to %d", *req.ShardSize, maxShardSize)
 	}
 	return req, nil
 }

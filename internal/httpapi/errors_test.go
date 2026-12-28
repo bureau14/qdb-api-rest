@@ -108,6 +108,9 @@ func TestErrorRows(t *testing.T) {
 			"create: no shard_size":           {http.MethodPost, tablesPath, `{"name":"qdbtest_err","columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: fractional shard_size":   {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1.5,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: shard_size out of range": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":9223372036854775807,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
+			// The value wraps to one millisecond in nanoseconds, which the C API
+			// accepts.
+			"create: negative shard_size":     {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":-9223372036854775807,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: unknown type":            {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1000,"columns":[{"name":"c","type":"count"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: symbol without symtable": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1000,"columns":[{"name":"c","type":"symbol"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: symtable on a string":    {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1000,"columns":[{"name":"c","type":"string","symtable":"s"}]}`, jsonBody, http.StatusBadRequest, ""},

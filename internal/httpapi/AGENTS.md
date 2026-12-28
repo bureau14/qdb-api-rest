@@ -44,10 +44,10 @@ This file, Handlers, holds the table reader's. The v1 routes live in
   The handlers name no binding error, because `internal/qdb`
   classifies.
 - The create checks the body's shape only, which is JSON with a present
-  `shard_size` that fits a duration. The column vocabulary and the
-  symtable rule are `internal/qdb`'s (`ErrInvalidColumn`, found before a
-  session is leased), and names and sizes are the C API's. A create or
-  a delete is never retried.
+  `shard_size` of at least 1 that fits a duration. The column vocabulary
+  and the symtable rule are `internal/qdb`'s (`ErrInvalidColumn`, found
+  before a session is leased), and the names are the C API's to judge. A
+  create or a delete is never retried.
 - The table list is `GET /api/v2/tables`, over `Cluster.Tables`, with
   `?prefix=` applied in Go, answering `{"tables":[...]}`.
 - The table is `GET /api/v2/tables/{name}`, over `Cluster.Table`,
