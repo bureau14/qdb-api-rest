@@ -102,16 +102,17 @@
   # subdirectory.
   #
   # With a max_spill_size above 0, the open instances spill up to
-  # max_instances times that size. Two kinds of files come on top. Files that a crash leaves stay at least until
-  # the same user spills again. Files that a user writes there with COPY stay
-  # until the operator removes them.
+  # max_instances times that size. Two kinds of files come on top. Files that
+  # a crash leaves stay at least until the same user spills again. Files that
+  # a user writes there with COPY stay until the operator removes them.
   #spill_directory: ""
   # Bytes one instance may spill. 0 leaves the limit to DuckDB, which stops at
   # 90% of the disk space that is free when the instance first spills. The
   # disk can still fill up. Each instance limits only itself, and DuckDB
-  # counts the space that only root may use as free. With the 5% that ext4
-  # reserves for root by default, one query can fill a disk that is more than
-  # half full. Set a size when other programs, such as qdbd, need the disk.
+  # counts the space that only root may use as free. ext4 reserves 5% of the
+  # disk for root by default. On a disk more than half full, that is more than
+  # the tenth of the free space that DuckDB leaves, so one query can fill it.
+  # Set a size when other programs, such as qdbd, need the disk.
   #max_spill_size: 0
   # Instances open at once. When all are in use, a sql call from one more
   # user answers 503.
