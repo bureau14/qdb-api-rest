@@ -149,26 +149,95 @@ func TestInstancePolicy(t *testing.T) {
 // sink, so a failing query still returns its error.
 func ignore(model.Batches) error { return nil }
 
+// textOf runs a query that answers one value on the user's instance and
+// returns the value as text.
+func textOf(t *testing.T, f cluster.Fixture, q string) (string, error) {
+	t.Helper()
+	var text string
+	err := f.Cluster.Duck(t.Context(), f.User, q, func(batches model.Batches) error {
+		for rec, err := range batches {
+			if err != nil {
+				return err
+			}
+			// The text lies in the batch's memory, which is freed after the
+			// loop.
+			text = strings.Clone(rec.Column(0).ValueStr(0))
+		}
+		return nil
+	})
+	return text, err
+}
+
+// spillCap reads the cap on spill files that an instance runs under.
+const spillCap = "SELECT current_setting('max_temp_directory_size')"
+
+// spillingSort answers 4000000. The row numbers depend on the order, so
+// DuckDB has to sort all rows to answer their maximum.
+const spillingSort = "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
+
+// limitMemory leaves an instance too little memory for spillingSort, which
+// then runs only when DuckDB can spill.
+func limitMemory(cfg *config.Config) {
+	cfg.DuckDB.MemoryLimit = 64_000_000
+	cfg.DuckDB.Threads = 1
+}
+
+// TestSpillNeedsOnlyDirectory checks that an instance with a spill directory
+// and a spill size of 0 spills under DuckDB's own cap, and that an instance
+// without a spill directory does not spill.
+func TestSpillNeedsOnlyDirectory(t *testing.T) {
+	t.Run("directory, no size", func(t *testing.T) {
+		edit := func(cfg *config.Config) {
+			limitMemory(cfg)
+			cfg.DuckDB.SpillDirectory = t.TempDir()
+			cfg.DuckDB.MaxSpillSize = 0
+		}
+		cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
+			// The cap is read before the sort, because DuckDB answers its
+			// default as a number of bytes after the first spill.
+			if limit, err := textOf(t, f, spillCap); err != nil || limit != "90% of available disk space" {
+				t.Errorf("spill cap = %q (%v), want DuckDB's default", limit, err)
+			}
+			if rows, err := textOf(t, f, spillingSort); err != nil || rows != "4000000" {
+				t.Errorf("a query that spills = %q (%v), want 4000000", rows, err)
+			}
+		})
+	})
+	// This case also shows that the sort needs to spill.
+	t.Run("no directory", func(t *testing.T) {
+		cluster.EachWith(t, limitMemory, func(t *testing.T, f cluster.Fixture) {
+			// The error has to be the memory limit, because a failed attach is
+			// an error too.
+			err := f.Cluster.Duck(t.Context(), f.User, spillingSort, ignore)
+			var full *duckdb.Error
+			if !errors.As(err, &full) || full.Type != duckdb.ErrorTypeOutOfMemory {
+				t.Errorf("a query over the memory limit: %v, want an out of memory error", err)
+			}
+		})
+	})
+}
+
 // TestSpillDirectoryIsolation checks that an instance spills under a spill
 // directory that did not exist, and that client SQL can neither read nor
 // write there outside the subdirectory of its own user.
 func TestSpillDirectoryIsolation(t *testing.T) {
 	var root string
 	edit := func(cfg *config.Config) {
+		limitMemory(cfg)
 		root = filepath.Join(t.TempDir(), "spill")
 		cfg.DuckDB.SpillDirectory = root
 		// 1 GiB is ample room for the files of the sort below.
 		cfg.DuckDB.MaxSpillSize = 1 << 30
-		// The sort below does not fit in this much memory on one thread.
-		cfg.DuckDB.MemoryLimit = 64_000_000
-		cfg.DuckDB.Threads = 1
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
+		// A size above 0 has to reach DuckDB, or the operator's limit would
+		// have no effect.
+		if limit, err := textOf(t, f, spillCap); err != nil || limit != "1.0 GiB" {
+			t.Errorf("spill cap = %q (%v), want the configured 1.0 GiB", limit, err)
+		}
 		// The spill directory does not exist yet. The sort fails when the server
-		// does not create it. The row numbers depend on the order, so DuckDB
-		// has to sort all rows to answer their maximum.
-		sort := "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(r)) n FROM range(4000000) t(r))"
-		if err := f.Cluster.Duck(t.Context(), f.User, sort, ignore); err != nil {
+		// does not create it.
+		if err := f.Cluster.Duck(t.Context(), f.User, spillingSort, ignore); err != nil {
 			t.Fatalf("a query that spills: %v", err)
 		}
 		// DuckDB creates the user's subdirectory at the first spill, so without
@@ -212,9 +281,6 @@ func TestUnusableSpillDirectoryKeepsQueries(t *testing.T) {
 	}
 	edit := func(cfg *config.Config) {
 		cfg.DuckDB.SpillDirectory = filepath.Join(file, "spill")
-		// A size of 0 would turn spilling off, and the test is about a server
-		// that is set up to spill.
-		cfg.DuckDB.MaxSpillSize = 1 << 30
 	}
 	cluster.EachWith(t, edit, func(t *testing.T, f cluster.Fixture) {
 		if err := f.Cluster.Duck(t.Context(), f.User, "SELECT 1", ignore); err != nil {

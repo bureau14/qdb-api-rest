@@ -70,7 +70,7 @@ func enumIndex(n int) arrow.DataType {
 // map has no case for is ErrUndescribable.
 func arrowTypeOf(t duckdb.TypeInfo, tz string) (arrow.DataType, error) {
 	// The cases follow SetArrowFormat in arrow_converter.cpp of DuckDB
-	// 2.0.0, the release qdb-duck's submodule names, under its default
+	// 2.0.1, the release qdb-duck's submodule names, under its default
 	// client properties: regular offsets, no list or string views,
 	// lossless conversion off and output version 1.0. The nested types
 	// recurse.
