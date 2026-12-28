@@ -76,7 +76,9 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    the instance before returning an error.
    - An empty spill directory disables spilling. A size cap of 0 leaves the
      cap to DuckDB, which stops at 90% of the disk space that is free when
-     the instance first spills (owner, 2026-12-28).
+     the instance first spills (owner, 2026-12-28). One query can still fill
+     a disk that is more than half full, because DuckDB also counts the
+     space that only root may use.
    - The server gives each user's instance a subdirectory of the spill
      directory as DuckDB's `temp_directory`. DuckDB adds that directory to
      the filesystem allowlist when external access goes off, and refuses to
