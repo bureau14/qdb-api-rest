@@ -17,8 +17,9 @@ var encoders = map[string]encoding.Encoder{
 }
 
 // parseAccept returns the names an Accept or Accept-Encoding header lists,
-// in lower case and in the client's order. It leaves out a name the client
-// rules out with a weight of zero, and an entry that does not parse.
+// in lower case and in the client's order. It leaves out an entry with a
+// weight of zero, by which a client rules the name out, and an entry that
+// does not parse.
 func parseAccept(header string) []string {
 	var names []string
 	for entry := range strings.SplitSeq(header, ",") {
@@ -42,8 +43,8 @@ func parseAccept(header string) []string {
 }
 
 // negotiate picks the encoder for an Accept header: the first acceptable
-// media type that an encoder writes. */*, an absent header and no match all
-// mean JSON.
+// media type that an encoder writes. An absent header and no match mean JSON,
+// and a wildcard such as */* matches no encoder.
 func negotiate(accept string) encoding.Encoder {
 	for _, mt := range parseAccept(accept) {
 		if e, ok := encoders[mt]; ok {
