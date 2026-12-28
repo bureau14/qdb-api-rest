@@ -170,9 +170,10 @@ func secretOf(c Credentials) string {
 func userSpillDirectory(root, clusterURI, username string) string {
 	// Servers of different clusters can share one root, and one username can
 	// be two people there. Both parts are quoted, so that no two pairs give
-	// one text. The username is empty for every user of a cluster without
-	// security, where a name proves nothing. Their instances can share the
-	// directory, because DuckDB puts the instance in each spill file's name.
+	// one text. On a cluster without security a name proves nothing, so
+	// internal/qdb passes an empty username for every user there. Their
+	// instances can share the directory, because DuckDB puts the instance in
+	// each spill file's name.
 	id := fmt.Sprintf("%q %q", clusterURI, username)
 	// A username can hold characters that a path cannot.
 	return filepath.Join(root, fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
