@@ -103,13 +103,13 @@ func TestErrorRows(t *testing.T) {
 			"query: #sql unsupported type": {http.MethodPost, "/api/v2/query", "#sql SELECT [1]", bearer, http.StatusInternalServerError, ""},
 			"query: #sqlx is native":       {http.MethodPost, "/api/v2/query", "#sqlx SELECT 1", bearer, http.StatusBadRequest, ""},
 			// the tables
-			"create: text body":               {http.MethodPost, tablesPath, `{}`, map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": "text/plain"}, http.StatusUnsupportedMediaType, ""},
-			"create: undecodable":             {http.MethodPost, tablesPath, `{"name":`, jsonBody, http.StatusBadRequest, ""},
-			"create: no shard_size":           {http.MethodPost, tablesPath, `{"name":"qdbtest_err","columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
-			"create: fractional shard_size":   {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1.5,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
-			"create: shard_size out of range": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":9223372036854775807,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
-			// The value wraps to one millisecond in nanoseconds, which the C API
-			// accepts.
+			"create: text body":             {http.MethodPost, tablesPath, `{}`, map[string]string{"Authorization": "Bearer " + s.token, "Content-Type": "text/plain"}, http.StatusUnsupportedMediaType, ""},
+			"create: undecodable":           {http.MethodPost, tablesPath, `{"name":`, jsonBody, http.StatusBadRequest, ""},
+			"create: no shard_size":         {http.MethodPost, tablesPath, `{"name":"qdbtest_err","columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
+			"create: fractional shard_size": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1.5,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
+			// The next two values wrap to one millisecond in nanoseconds, which the
+			// C API accepts.
+			"create: shard_size out of range": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":18446744073711,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: negative shard_size":     {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":-9223372036854775807,"columns":[{"name":"c","type":"int64"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: unknown type":            {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1000,"columns":[{"name":"c","type":"count"}]}`, jsonBody, http.StatusBadRequest, ""},
 			"create: symbol without symtable": {http.MethodPost, tablesPath, `{"name":"qdbtest_err","shard_size":1000,"columns":[{"name":"c","type":"symbol"}]}`, jsonBody, http.StatusBadRequest, ""},
