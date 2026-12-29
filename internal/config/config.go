@@ -164,8 +164,8 @@ type Quasar struct {
 type DuckDB struct {
 	MemoryLimit    int64  `yaml:"memory_limit" help:"memory one DuckDB instance may use, in bytes"`
 	Threads        int    `yaml:"threads" help:"worker threads of one DuckDB instance"`
-	SpillDirectory string `yaml:"spill_directory" help:"directory that holds one spill subdirectory per user, and a single one on a cluster without security; empty disables spilling, and spilling also needs max_spill_size above 0"`
-	MaxSpillSize   int64  `yaml:"max_spill_size" help:"bytes one DuckDB instance may spill; 0 disables spilling"`
+	SpillDirectory string `yaml:"spill_directory" help:"directory that holds one spill subdirectory per user, and a single one on a cluster without security; empty disables spilling"`
+	MaxSpillSize   int64  `yaml:"max_spill_size" help:"bytes one DuckDB instance may spill; 0 means DuckDB's default, 90% of the disk space free at its first spill"`
 	MaxInstances   int    `yaml:"max_instances" help:"DuckDB instances live at once, one per user"`
 	Quasar         Quasar `yaml:"quasar"`
 }
@@ -250,8 +250,8 @@ func Default() Config {
 		// suits a workstation and not a gateway next to qdbd, so these
 		// values are conservative. Half a gibibyte, two threads and eight
 		// instances were rejected as too tight for joins. The empty spill
-		// directory and the spill size of 0 each disable spilling, so a
-		// query over the memory limit fails instead of writing to disk.
+		// directory disables spilling, so a query over the memory limit
+		// fails instead of writing to disk.
 		// The pool size and the TTL are qdb-duck's own defaults, so a
 		// server with no quasar block behaves as one that never set them.
 		DuckDB: DuckDB{
