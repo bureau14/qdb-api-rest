@@ -2,12 +2,15 @@ package olap
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -161,6 +164,21 @@ func secretOf(c Credentials) string {
 	return b.String()
 }
 
+// userSpillDirectory returns the directory that the user's instance spills
+// to, a subdirectory of root. The same cluster URI and username always give
+// the same one.
+func userSpillDirectory(root, clusterURI, username string) string {
+	// Servers of different clusters can share one root, and one username can
+	// be two people there. Both parts are quoted, so that no two pairs give
+	// one text. On a cluster without security a name proves nothing, so
+	// internal/qdb passes an empty username for every user there. Their
+	// instances can share the directory, because DuckDB puts the instance in
+	// each spill file's name.
+	id := fmt.Sprintf("%q %q", clusterURI, username)
+	// A username can hold characters that a path cannot.
+	return filepath.Join(root, fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
+}
+
 // Open returns an instance attached to the configured cluster as qdb.
 // Client queries run under the filesystem, catalog, extension and
 // configuration restrictions in ADR-0017. On failure, Open closes any
@@ -169,20 +187,37 @@ func secretOf(c Credentials) string {
 func Open(ctx context.Context, duck config.DuckDB, cluster config.Cluster, c Credentials) (*Instance, error) {
 	// Each user gets an in-memory database with its own QuasarDB catalog.
 	//
-	//  1. The connector applies the local engine settings before any attach.
-	//  2. The setup connection leaves the catalog and policy in place for later connections.
-	//  3. If setup fails after attach, closing the connector also releases the catalog's sessions.
+	//  1. We give the instance the spill directory of its user. DuckDB lets
+	//     client SQL read and write in the directory it spills to, so one
+	//     directory for everyone would show each user what the others spilled.
+	//  2. The connector applies the local engine settings before any attach.
+	//  3. The setup connection leaves the catalog and the restrictions on
+	//     client SQL in place for later connections.
+	//  4. If setup fails after the attach, closing the connector also releases
+	//     the catalog's sessions.
 
-	// 1. open the connector
+	// 1. the spill directory of the user
+	// An empty directory stays empty, which disables spilling.
+	if duck.SpillDirectory != "" {
+		// DuckDB creates the user's directory but not the levels above it. The
+		// error is dropped, because a query that does not spill needs no
+		// directory, and the query that does fails with DuckDB's own error. The
+		// mode keeps other accounts of the host out of a directory we create,
+		// because DuckDB creates the user's directory with 0755. A directory
+		// that exists keeps the mode its operator gave it.
+		_ = os.MkdirAll(duck.SpillDirectory, 0o700)
+		duck.SpillDirectory = userSpillDirectory(duck.SpillDirectory, cluster.URI, c.Username)
+	}
+	// 2. open the connector
 	// The initializer would run on every connection. The setup below runs
 	// once per instance.
 	connector, err := duckdb.NewConnector(dsn(duck), nil)
 	if err != nil {
 		return nil, err
 	}
-	// 2. leave the catalog and policy in place
+	// 3. leave the catalog and the restrictions in place
 	if err := attach(ctx, connector, settingsOf(duck.Quasar, cluster), c); err != nil {
-		// 3. close the connector
+		// 4. close the connector
 		return nil, errors.Join(err, connector.Close())
 	}
 	return &Instance{connector: connector}, nil

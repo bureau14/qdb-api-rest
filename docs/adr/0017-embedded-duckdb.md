@@ -71,12 +71,26 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    install or load external extensions. The server disables automatic
    installation and loading. It also disables community extensions.
    It locks the configuration to enforce the operator's resource limits.
-   The server supplies the spill directory as DuckDB's `temp_directory`
-   for engine scratch files. The server keeps the directory outside the
-   filesystem allowlist because an entry would grant access from client SQL.
    REST and Flight use the same
    policy through the per-user instance. If setup fails, the server closes
    the instance before returning an error.
+   - The server gives each user's instance a subdirectory of the spill
+     directory as DuckDB's `temp_directory`. DuckDB adds that directory to
+     the filesystem allowlist when external access goes off, and refuses to
+     take it out. Client SQL can therefore read and write files in its own
+     user's subdirectory and nowhere else. The spill cap does not count
+     files that `COPY` writes there.
+   - The subdirectory's name is a hash of the cluster URI and the username.
+     A user gets the same name after a restart, because DuckDB looks for the
+     files of a crashed process only in the directory it spills to. Such
+     files stay when the new process has the crashed one's process id, as in
+     a container, because DuckDB then takes them for files in use. They also
+     stay when the cluster URI changed, because the user then spills to
+     another subdirectory. The server has no cleanup of its own for these
+     cases. A disk that fills with such files
+     would be the reason to add one.
+   - On a cluster without security all users share one subdirectory, because
+     such a cluster accepts any name at login.
 7. **qdb-duck's handle pool and the session budget.**
    - qdb-duck's handle pool is sized and tuned by the `duckdb.quasar`
      block and the cluster block's network knobs, set as qdb-duck's
@@ -132,6 +146,8 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
 | One shared DuckDB instance with every user's catalog                  | every connection sees every attached catalog, so one user queries under another's credentials                                                  |
 | One instance per request                                              | every request attaches and dials the cluster, and the handle pool is thrown away each time                                                     |
 | A shared service credential for DuckDB                                | the user's permissions would no longer apply, which the brief rules out                                                                        |
+| One spill directory for all instances                                 | client SQL could read what another user's query spilled (owner, 2026-12-28)                                                                    |
+| Disabling DuckDB's local filesystem                                   | it stops spilling as well                                                                                                                      |
 | Dropping FreeBSD from the platform matrix                             | the platform surfaces obscure edge cases, and the binary there is the same as on Linux                                                         |
 | Bumping qdb-duck to the newest go-duckdb release                      | the header and the library must come from one release, and qdb-duck's pin is the one tested against the cluster                                |
 | Refusing `CREATE VIEW` and `CREATE SEQUENCE` server-side              | qdbd already enforces write permission per user, and a statement filter would be a second authorization layer to keep correct                  |
