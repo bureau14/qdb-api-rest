@@ -51,17 +51,24 @@ func (s server) directRead(t *rapid.T, e encoding.Encoder, name string, o qdb.Re
 	return buf.Bytes()
 }
 
-// TestReadTableRange: on each cluster, a range that covers the table
-// answers what the whole read answers, and a range before it answers the
-// schema alone.
+// TestReadTableRange checks on each cluster that a range that covers the
+// table answers what the whole read answers, and that a range before the rows
+// answers the schema alone. The reads rule JSON out, and the test checks that
+// they get CSV.
 func TestReadTableRange(t *testing.T) {
 	cluster.Each(t, func(t *testing.T, f cluster.Fixture) {
 		s := newServer(t, f)
 		rapid.Check(t, func(rt *rapid.T) {
 			tbl := table.Generate(rt)
 			table.CreateAs(rt, s.c, s.user, tbl)
-			bearer := map[string]string{"Authorization": "Bearer " + s.token, "Accept": encoding.CSVContentType}
+			// The test reads the CSV header line below. A server that ignores the
+			// zero weight answers JSON.
+			accept := encoding.JSONContentType + ";q=0, " + encoding.CSVContentType
+			bearer := map[string]string{"Authorization": "Bearer " + s.token, "Accept": accept}
 			whole := s.readTable(tbl.Name, "", bearer)
+			if ct := whole.Header().Get("Content-Type"); ct != encoding.CSVContentType {
+				rt.Fatalf("Content-Type %q for Accept %q, want %q", ct, accept, encoding.CSVContentType)
+			}
 			covering := s.readTable(tbl.Name, "start=2020-01-01T00:00:00Z&end=2100-01-01T00:00:00Z", bearer)
 			if covering.Code != http.StatusOK || !bytes.Equal(covering.Body.Bytes(), whole.Body.Bytes()) {
 				rt.Fatalf("covering range: status %d: %s", covering.Code, covering.Body.String())

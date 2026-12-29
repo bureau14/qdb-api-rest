@@ -306,9 +306,10 @@ specification.
   `data`, `name`, `type`, and an empty table name is omitted.
 - A query whose text begins with `#sql` runs on DuckDB as it does on v2
   (owner, 2026-11-05).
-- Both endpoints compress as the v2 routes do: `Accept-Encoding` is read
-  in the client's order, the first of `gzip`, `zstd` and `identity` wins,
-  case-insensitive, `q` unread, and nothing is forced (ADR-0012). The
+- Both endpoints compress as the v2 routes do. `Accept-Encoding` is read
+  in the client's order and without regard to case. The first of `gzip`,
+  `zstd` and `identity` that the client lists and does not rule out with
+  `q=0` wins, and nothing is forced (ADR-0012). The
   old server gzipped when the header contained the bytes `gzip` anywhere
   and knew no zstd (owner, 2026-11-07).
 - Column types: `blob | double | int64 | string | timestamp | none`. A
@@ -688,9 +689,10 @@ problems. Its status table applies, with the two rows named here.
 }
 ```
 
-`shard_size` is an integer number of milliseconds, the C API's unit,
-and it is required, because the REST API has no duration syntax of its
-own next to qdbsh's. `type` is a word of the schema vocabulary above.
+`shard_size` is required and is a whole number of milliseconds. The C API
+takes that unit, and the REST API adds no duration syntax of its own next
+to qdbsh's. A size below 1 or above 9223372036854, the most milliseconds
+that fit in a signed 64-bit number of nanoseconds, is `400`. `type` is a word of the schema vocabulary above.
 `symtable` is required on a `symbol` column, as the C API requires it,
 and refused on any other. `$timestamp` is implied. The route answers
 `201` with `Location: /api/v2/tables/<name>` and an empty body, and

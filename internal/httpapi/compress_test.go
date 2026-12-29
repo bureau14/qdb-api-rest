@@ -48,21 +48,26 @@ func decompress(t failer, c coding, body []byte) []byte {
 	return out
 }
 
-// TestNegotiateCoding: the client's order decides, negotiateCoding
-// ignores parameters and case, and everything else is identity.
+// TestNegotiateCoding checks that the server picks the first listed coding
+// that it produces and that a weight of zero does not rule out. Any other
+// weight and the case of the name change nothing, and every other header
+// means identity.
 func TestNegotiateCoding(t *testing.T) {
 	cases := map[string]coding{
-		"":                        identityCoding,
-		"br":                      identityCoding,
-		"*":                       identityCoding,
-		"gzip":                    gzipCoding,
-		"GZip;q=0.1, zstd":        gzipCoding,
-		"deflate, gzip, br, zstd": gzipCoding,
-		"zstd, gzip":              zstdCoding,
-		"identity, gzip":          identityCoding,
-		" zstd ;q=0.5 , identity": zstdCoding,
-		"gzip;q=0":                gzipCoding, // q is not read
-		"x-gzip":                  identityCoding,
+		"":                          identityCoding,
+		"br":                        identityCoding,
+		"*":                         identityCoding,
+		"gzip":                      gzipCoding,
+		"GZip;q=0.001, zstd":        gzipCoding, // the smallest weight above zero
+		"deflate, gzip, br, zstd":   gzipCoding,
+		"zstd, gzip":                zstdCoding,
+		"identity, gzip":            identityCoding,
+		" zstd ;q=0.5 , identity":   zstdCoding,
+		"gzip;q=0":                  identityCoding,
+		"gzip;q=0, zstd":            zstdCoding,
+		"gzip; Q=0.000, zstd;q=0.1": zstdCoding,
+		"gzip;q=0;foo, zstd":        zstdCoding, // the gzip entry does not parse
+		"x-gzip":                    identityCoding,
 	}
 	for header, want := range cases {
 		if got := negotiateCoding(header); got != want {
