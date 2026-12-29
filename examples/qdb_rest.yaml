@@ -90,23 +90,29 @@
   # Worker threads. A scan takes one cluster session per worker thread.
   #threads: 4
   # Directory for spilling to disk when a query exceeds the memory limit.
-  # Spilling needs this key and a max_spill_size greater than 0. Without
-  # both, such a query fails. The deb and rpm packages make the system
-  # read-only for the server and create /var/cache/qdb_rest for spilling, so
-  # set this key to that path there. This file leaves it unset, because the
-  # file also serves installs outside the packages, where that path does not
-  # exist. A fresh install therefore does not spill.
+  # Spilling needs this key. Without it, such a query fails. The deb and rpm
+  # packages make the system read-only for the server and create
+  # /var/cache/qdb_rest for spilling, so set this key to that path there.
+  # This file leaves it unset, because the file also serves installs outside
+  # the packages, where that path does not exist. A fresh install therefore
+  # does not spill.
   #
   # The instance of each user spills to a subdirectory of its own with a
   # hashed name. On a cluster without security all users share one
   # subdirectory.
   #
-  # The open instances spill up to max_instances times max_spill_size. Two
-  # kinds of files come on top. Files that a crash leaves stay at least until
-  # the same user spills again. Files that a user writes there with COPY stay
-  # until the operator removes them.
+  # With a max_spill_size above 0, the open instances spill up to
+  # max_instances times that size. Two kinds of files come on top. Files that
+  # a crash leaves stay at least until the same user spills again. Files that
+  # a user writes there with COPY stay until the operator removes them.
   #spill_directory: ""
-  # Bytes one instance may spill. 0 allows no spilling.
+  # Bytes one instance may spill. 0 leaves the limit to DuckDB, which stops at
+  # 90% of the disk space that is free when the instance first spills. The
+  # disk can still fill up. Each instance limits only itself, and DuckDB
+  # counts the space that only root may use as free. ext4 reserves 5% of the
+  # disk for root by default. On a disk more than half full, that is more than
+  # the tenth of the free space that DuckDB leaves, so one query can fill it.
+  # Set a size when other programs, such as qdbd, need the disk.
   #max_spill_size: 0
   # Instances open at once. When all are in use, a sql call from one more
   # user answers 503.

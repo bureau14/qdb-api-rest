@@ -44,9 +44,8 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    DuckDB library modules are replaced by stubs so that a re-vendor
    does not commit them (`third_party/AGENTS.md`).
 3. **The DuckDB release is pinned in pairs.** The qdb-duck DuckDB
-   submodule and the go-duckdb tag name the same release. Today that
-   is 2.0.0, so go-duckdb is taken from the tag line that bundles it,
-   and the next bump moves both.
+   submodule and the go-duckdb tag name the same release. Today both
+   name 2.0.1, and the next bump moves both.
 4. **FreeBSD is coverage, not a release target.** FreeBSD links
    `libduckdb_bundle.a` next to the shared `libqdb_api.so`, and the
    route and the round trip's sql step behave the same on all eight
@@ -74,6 +73,13 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
    REST and Flight use the same
    policy through the per-user instance. If setup fails, the server closes
    the instance before returning an error.
+   - An empty spill directory disables spilling. A size cap of 0 leaves the
+     cap to DuckDB, which stops at 90% of the disk space that is free when
+     the instance first spills (owner, 2026-12-28). One query can still fill
+     the disk, because DuckDB counts the space that only root may use as
+     free. ext4 reserves 5% of a disk for root by default. DuckDB leaves a
+     tenth of the free space, which is less than that reserve once the disk
+     is more than half full.
    - The server gives each user's instance a subdirectory of the spill
      directory as DuckDB's `temp_directory`. DuckDB adds that directory to
      the filesystem allowlist when external access goes off, and refuses to
@@ -147,6 +153,7 @@ The owner made the decisions below on 2026-10-13, and Decision 4 on
 | One instance per request                                              | every request attaches and dials the cluster, and the handle pool is thrown away each time                                                     |
 | A shared service credential for DuckDB                                | the user's permissions would no longer apply, which the brief rules out                                                                        |
 | One spill directory for all instances                                 | client SQL could read what another user's query spilled (owner, 2026-12-28)                                                                    |
+| No spill cap at all for a size of 0                                   | a runaway query always fills the disk, which a qdbd can share (owner, 2026-12-28)                                                              |
 | Disabling DuckDB's local filesystem                                   | it stops spilling as well                                                                                                                      |
 | Dropping FreeBSD from the platform matrix                             | the platform surfaces obscure edge cases, and the binary there is the same as on Linux                                                         |
 | Bumping qdb-duck to the newest go-duckdb release                      | the header and the library must come from one release, and qdb-duck's pin is the one tested against the cluster                                |
