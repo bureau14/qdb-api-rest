@@ -634,7 +634,7 @@ func encodeStream(t *testing.T, e Encoder, batches iter.Seq2[arrow.RecordBatch, 
 
 // ipcStream writes the batches through the ipc package alone: one
 // schema, one record batch each, and the end marker.
-func ipcStream(t *testing.T, recs ...arrow.RecordBatch) []byte {
+func ipcStream(t failer, recs ...arrow.RecordBatch) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := ipc.NewWriter(&buf, ipc.WithSchema(recs[0].Schema()))
