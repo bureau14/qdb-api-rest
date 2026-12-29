@@ -99,7 +99,8 @@ decisions are in `docs/adr/`.
   first's, because the Arrow writer checks one table at a time. A
   body's failure is the whole request's failure, found before the push,
   and nothing is written. The failures are a header without `$table` or
-  `$timestamp`, a name a table lacks, a field that does not parse, an
+  `$timestamp`, a name a table lacks, a field that does not parse, a
+  value that does not fit its column's type, an
   empty `$timestamp` or `$table`, tables of differing types
   (`encoding.ErrInvalidRows`), and an unknown table (`IsTableNotFound`).
   The header's data columns are the columns written. A column the
