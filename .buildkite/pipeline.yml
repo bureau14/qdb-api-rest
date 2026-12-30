@@ -11,7 +11,7 @@ steps:
   - key: lint
     label: ":golangci-lint: lint"
     # The same container as the Linux build steps.
-    container: bureau14/builder:rhel7
+    container: bureau14/builder:rhel8
     commands:
       - bash scripts/cicd/10.lint.sh
     timeout_in_minutes: 15
@@ -66,7 +66,7 @@ steps:
         # where cgo finds the compiler itself, on Windows through the PATH
         # that .envrc prepends.
         - with: { os: linux }
-          container: bureau14/builder:rhel7
+          container: bureau14/builder:rhel8
           env:
             CC: $$QDB_CICD_AGENT_GCC16_CC
             CXX: $$QDB_CICD_AGENT_GCC16_CXX
